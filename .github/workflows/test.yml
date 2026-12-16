@@ -37,7 +37,7 @@ jobs:
         run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Type check
-        run: tsc
+        run: npm run typecheck
 
       - name: Unit tests (Vitest)
         run: npm run test -- --workers=4
