@@ -3,9 +3,14 @@ import CopyWebpackPlugin from 'copy-webpack-plugin';
 import path from 'path';
 
 // exported for application sub-projects only
-export function frontendConfig(basepath) {
-  let libpath = path.dirname(new URL(import.meta.url).pathname);
-  if (libpath === basepath) libpath += "/src/";
+export function frontendConfig(basepath, libpath = undefined) {
+  libpath ??= path.dirname(new URL(import.meta.url).pathname);
+
+  // for demo projects directly in the Verity lib repo the path for static src is different
+  let staticpath;
+  if (libpath === basepath) staticpath = libpath + "/src/";
+  else staticpath = libpath;
+
   const ret = {
     ...commonConfig,
     resolve: {
@@ -32,11 +37,11 @@ export function frontendConfig(basepath) {
   ret.plugins.push(
     new CopyWebpackPlugin({
       patterns: [
-        { from: libpath+'/webui/static/index.html' },
-        { from: libpath+'/webui/static/style.css' },
-        { from: libpath+'/webui/static/frontend.js' },  // alternatively, we could write that in Typescript and make it a second bundle
-        { from: libpath+'/webui/static/manifest.json' },
-        { from: libpath+'/webui/static/serviceWorker.js' },
+        { from: staticpath+'/webui/static/index.html' },
+        { from: staticpath+'/webui/static/style.css' },
+        { from: staticpath+'/webui/static/frontend.js' },  // alternatively, we could write that in Typescript and make it a second bundle
+        { from: staticpath+'/webui/static/manifest.json' },
+        { from: staticpath+'/webui/static/serviceWorker.js' },
         { from: libpath+'/img/vera.svg' },
         { from: libpath+'/img/Oxygen480-actions-im-invisible-user.svg', to: 'unknownuser.svg' },
         { from: libpath+'/img/bootstrap.bundle.min.js' },
