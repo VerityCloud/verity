@@ -47,25 +47,30 @@ export class LoginStatusView extends VerityView {
     const loginLink: HTMLAnchorElement =
       this.renderedView.querySelector('.verityIdentityLoginLink');
     if (loginLink) {
-      loginLink.onclick = () => this.controller.parent.nav.show({
-        controller: this.controller,
-        navAction: this.controller.selectLoginForm
-      });
+      loginLink.onclick = event => {
+        event.preventDefault();
+        this.controller.parent.nav.show({
+          controller: this.controller,
+          navAction: this.controller.selectLoginForm
+      })};
     }
 
     const editLink: HTMLAnchorElement =
       this.renderedView.querySelector('.verityIdentityEditLink')
     if (editLink) {
-      editLink.onclick = () => this.controller.parent.nav.show({
-        controller: this.controller,
-        navAction: this.controller.selectEditForm
-      });
+      editLink.onclick = event => {
+        event.preventDefault();
+        this.controller.parent.nav.show({
+          controller: this.controller,
+          navAction: this.controller.selectEditForm
+      })};
     }
 
     const logoutLink: HTMLAnchorElement =
       this.renderedView.querySelector('.verityIdentityLogoutLink')
     if (logoutLink) {
-      logoutLink.onclick = () => {
+      logoutLink.onclick = event => {
+        event.preventDefault();
         this.controller.logOut();
       }
     }
