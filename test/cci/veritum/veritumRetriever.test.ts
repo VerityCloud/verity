@@ -1,3 +1,4 @@
+import { ancestorKeyStrings, versionAccess, type VersionInfo } from '../../../src/cci/cube/versioning';
 import { ArrayFromAsync } from '../../../src/core/helpers/misc';
 import { CubeType, CubeKey, NotificationKey } from '../../../src/core/cube/coreCube.definitions';
 import { CoreCube } from '../../../src/core/cube/coreCube';
@@ -13,7 +14,7 @@ import { CubeRetriever } from '../../../src/core/networking/cubeRetrieval/cubeRe
 
 import { PeerDB } from '../../../src/core/peering/peerDB';
 
-import { Cube } from '../../../src/cci/cube/cube';
+import { Cube, cciFamily } from '../../../src/cci/cube/cube';
 import { FieldType } from '../../../src/cci/cube/cube.definitions';
 import { RelationshipType } from '../../../src/cci/cube/relationship';
 import { VerityField } from '../../../src/cci/cube/verityField';
@@ -61,6 +62,39 @@ describe('VeritumRetriever', () => {
     await networkManager.shutdown();
     await scheduler.shutdown();
     await retriever.shutdown();
+  });
+
+  /**
+   * An obsolete post may be missing or only partially stored. Neither case
+   * may schedule network traffic or expose claims from an incomplete Veritum.
+   * Once the continuation arrives, local traversal must learn its older link.
+   */
+  it('resolves replacement chains exclusively from complete local Verita', async () => {
+    const older: CubeKey = Buffer.alloc(32, 8) as CubeKey;
+    const previous: Veritum = new Veritum({ ...testCciOptions, family: cciFamily, fields: [
+      VerityField.RelatesTo(RelationshipType.REPLACES, older), VerityField.Payload(tooLong),
+    ] });
+    const chunks: Cube[] = await Split(previous, { ...testCciOptions, family: cciFamily });
+    expect(chunks.length).toBeGreaterThan(1);
+    const key: CubeKey = await chunks[0].getKey();
+    const source: VersionInfo = { key: Buffer.alloc(32, 9) as CubeKey, predecessors: [key] };
+
+    // Observe the actual scheduler to distinguish local misses from network timeouts.
+    const requests: import('vitest').MockInstance<typeof scheduler.requestCube> = vi.spyOn(scheduler, 'requestCube');
+    try {
+      const direct: Set<string> = new Set([key.toString('hex')]);
+      expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
+      await cubeStore.addCube(chunks[0]);
+      expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
+
+      // Complete the same record locally and retry without changing the source.
+      for (const chunk of chunks.slice(1)) await cubeStore.addCube(chunk);
+      expect(await ancestorKeyStrings(source, versionAccess(retriever)))
+        .toEqual(new Set([key.toString('hex'), older.toString('hex')]));
+      expect(requests).not.toHaveBeenCalled();
+    } finally {
+      requests.mockRestore();
+    }
   });
 
   describe('getCube()', () => {

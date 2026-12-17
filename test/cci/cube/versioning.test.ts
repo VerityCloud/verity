@@ -5,7 +5,7 @@ import { Cube } from "../../../src/cci/cube/cube";
 import { VerityField } from "../../../src/cci/cube/verityField";
 import { Relationship, RelationshipType } from "../../../src/cci/cube/relationship";
 import { inheritedReplacementRelationships, availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
-  VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionSource } from "../../../src/cci/cube/versioning";
+  VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionAccess, type VersionSource } from "../../../src/cci/cube/versioning";
 
 describe("Veritable histories", (): void => {
   let first: Cube, middle: Cube, last: Cube;
@@ -28,12 +28,12 @@ describe("Veritable histories", (): void => {
    */
   it("matches directed links without fetching advertised ancestors", async (): Promise<void> => {
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
-    expect(await isSameOrSuccessor(last, await first.getKeyString(), unexpected)).toBe(true);
-    expect(await isSameOrSuccessor(first, last, unexpected)).toBe(false);
+    expect(await isSameOrSuccessor(last, await first.getKeyString(), { local: unexpected })).toBe(true);
+    expect(await isSameOrSuccessor(first, last, { local: unexpected })).toBe(false);
 
     // Even recursive publication stops before looking beyond the requested fields.
-    expect(await replacementRelationships(last, unexpected, { maxReplacements: 1 })).toHaveLength(1);
-    const links: Relationship[] = await replacementRelationships(last, unexpected, { maxReplacements: 2, followReplacements: true });
+    expect(await replacementRelationships(last, { local: unexpected }, { maxReplacements: 1 })).toHaveLength(1);
+    const links: Relationship[] = await replacementRelationships(last, { local: unexpected }, { maxReplacements: 2, followReplacements: true });
     expect(links.map((rel: Relationship): string => rel.remoteKeyString))
       .toEqual([await last.getKeyString(), await middle.getKeyString()]);
   });
@@ -42,19 +42,19 @@ describe("Veritable histories", (): void => {
    * An index receiving only V1 and a single-link V3 cannot connect them
    * without V2. By default indexing must not start a network search.
    */
-  it("only resolves indirect claims when the index caller opts in", async () => {
+  it("resolves indirect claims as soon as the missing body is local", async () => {
     const single: Cube = Cube.Create({ requiredDifficulty: 0, fields: [
       VerityField.RelatesTo(RelationshipType.REPLACES, await middle.getKey())] });
     const index: VeritableVersionIndex = new VeritableVersionIndex();
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
-    await index.add(first, unexpected);
-    await index.add(single, unexpected);
+    await index.add(first, { local: unexpected });
+    await index.add(single, { local: missing, remote: unexpected });
     expect(index.current.size).toBe(2);
 
-    // Revisit the same post with permission to follow the missing edge.
+    // Revisit the same post after the missing edge becomes locally available.
     const key: CubeKey = await middle.getKey();
-    await index.add(single, async (id: CubeKey): Promise<Cube | undefined> =>
-      id.equals(key) ? middle : undefined, { followReplacements: true });
+    await index.add(single, { local: async (id: CubeKey): Promise<Cube | undefined> =>
+      id.equals(key) ? middle : undefined, remote: unexpected });
     expect([...index.current.values()]).toEqual([single]);
   });
 
@@ -72,7 +72,7 @@ describe("Veritable histories", (): void => {
 
     // Exhaust the stream to include the final lookup for any older links.
     const history: VersionSource[] = [];
-    for await (const version of availableAncestors(last, load)) history.push(version);
+    for await (const version of availableAncestors(last, { local: load })) history.push(version);
     expect(history).toEqual([first]);
     expect(requests).toEqual([await middle.getKey(), original]);
   });
@@ -85,13 +85,13 @@ describe("Veritable histories", (): void => {
     const index: VeritableVersionIndex = new VeritableVersionIndex();
     const single: Cube = Cube.Create({ requiredDifficulty: 0, fields: [
       VerityField.RelatesTo(RelationshipType.REPLACES, await middle.getKey())] });
-    await index.add(first, missing);
-    await index.add(single, missing);
+    await index.add(first, { local: missing });
+    await index.add(single, { local: missing });
     expect(index.current.size).toBe(2);
 
     // The late post resolves the first key through the already known successor.
-    expect(await index.add(middle, missing)).toBe(false);
-    expect(await index.add(single, missing)).toBe(false);
+    expect(await index.add(middle, { local: missing })).toBe(false);
+    expect(await index.add(single, { local: missing })).toBe(false);
     expect(index.latest(await first.getKeyString())).toBe(await single.getKeyString());
     expect([...index.current.values()]).toEqual([single]);
   });
@@ -105,7 +105,7 @@ describe("Veritable histories", (): void => {
     const b: CubeKey = await middle.getKey();
     const back: VersionInfo = { key: b, predecessors: [a] };
     expect(await ancestorKeyStrings({ key: a, predecessors: [b] },
-      async (): Promise<VersionInfo> => back, { followReplacements: true })).toEqual(new Set([await middle.getKeyString()]));
+      { local: async (): Promise<VersionInfo> => back })).toEqual(new Set([await middle.getKeyString()]));
   });
 });
 
@@ -135,7 +135,7 @@ describe("Unordered replacement claims", () => {
     { targets: [a, a, c], scenario: "a duplicate before a distinct field" },
   ])("finds all ancestors with $scenario", async ({ targets }) => {
     const source: VersionInfo = { key: d, predecessors: targets };
-    expect(await ancestorKeyStrings(source, load, { followReplacements: true })).toEqual(
+    expect(await ancestorKeyStrings(source, { local: load })).toEqual(
       new Set([a, b, c].map((key: CubeKey): string => key.toString("hex"))));
   });
 
@@ -147,8 +147,8 @@ describe("Unordered replacement claims", () => {
     const source: VersionInfo = { key: d, predecessors: [b, c] };
     const partial: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> =>
       key.equals(c) ? undefined : load(key);
-    expect(await isSameOrSuccessor(source, a, partial, { followReplacements: true })).toBe(true);
-    expect(await isSameOrSuccessor(source, c, partial)).toBe(true);
+    expect(await isSameOrSuccessor(source, a, { local: partial })).toBe(true);
+    expect(await isSameOrSuccessor(source, c, { local: partial })).toBe(true);
   });
 
   /**
@@ -165,7 +165,7 @@ describe("Unordered replacement claims", () => {
 
     // Exhaust the history so even redundant lookups after the last result count.
     const bodies: CubeKey[] = [];
-    for await (const body of availableAncestors(source, read, { followReplacements: true })) {
+    for await (const body of availableAncestors(source, { local: read })) {
       if ("key" in body) bodies.push(body.key);
     }
     expect(bodies).toEqual([b, c, a]);
@@ -182,7 +182,7 @@ describe("Unordered replacement claims", () => {
       const index: VeritableVersionIndex<VersionInfo> = new VeritableVersionIndex();
       for (const version of history) index.record(version.key.toString("hex"), version, []);
       const source: VersionInfo = { key: d, predecessors: targets };
-      index.record(d.toString("hex"), source, await ancestorKeyStrings(source, load, { followReplacements: true }));
+      index.record(d.toString("hex"), source, await ancestorKeyStrings(source, { local: load }));
       expect([...index.current.values()]).toEqual([source]);
       expect(index.latest(a.toString("hex"))).toBe(d.toString("hex"));
     }
@@ -194,7 +194,7 @@ describe("Unordered replacement claims", () => {
    */
   it("puts the edited version first and preserves advertised order", async () => {
     const source: VersionInfo = { key: d, predecessors: [a, b, c] };
-    const links: Relationship[] = await replacementRelationships(source, load, { maxReplacements: 3 });
+    const links: Relationship[] = await replacementRelationships(source, { local: load }, { maxReplacements: 3 });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, a, b]);
   });
 
@@ -205,7 +205,7 @@ describe("Unordered replacement claims", () => {
   it("preserves unresolved targets without replacing the relayed object", async () => {
     const source: VersionInfo = { key: d, predecessors: [c, a, b, a] };
     const missing: VersionLoader = async (): Promise<undefined> => undefined;
-    const links: Relationship[] = await inheritedReplacementRelationships(source, missing);
+    const links: Relationship[] = await inheritedReplacementRelationships(source, { local: missing });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([c, a, b]);
   });
 
@@ -217,7 +217,7 @@ describe("Unordered replacement claims", () => {
     const source: VersionInfo = { key: d, predecessors: [a, c] };
     const cyclic: VersionLoader = async (key: CubeKey): Promise<VersionInfo> =>
       ({ key, predecessors: key.equals(a) ? [b] : key.equals(b) ? [a] : [] });
-    const links: Relationship[] = await inheritedReplacementRelationships(source, cyclic, { followReplacements: true });
+    const links: Relationship[] = await inheritedReplacementRelationships(source, { local: cyclic });
     expect(links).toHaveLength(3);
     expect(new Set(links.map((link: Relationship): CubeKey => link.remoteKey))).toEqual(new Set([a, b, c]));
   });
@@ -231,30 +231,34 @@ describe("Unordered replacement claims", () => {
       (_: unknown, i: number): CubeKey => Buffer.alloc(32, i + 10) as CubeKey);
     const source: VersionInfo = { key: d, predecessors: keys };
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
-    const links: Relationship[] = await replacementRelationships(source, unexpected);
+    const links: Relationship[] = await replacementRelationships(source, { local: unexpected });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, ...keys.slice(0, 9)]);
   });
 
   /**
-   * With a single direct target, even an unsuccessful match and an underfilled
-   * publication must not start a recursive network walk without permission.
+   * The local chain ends at C. Remote access would reveal B and A, but
+   * only an explicit request should reach that loader.
    */
-  it("reads only direct claims by default", async () => {
+  it("uses local history by default and allows explicit remote resolution", async () => {
     const source: VersionInfo = { key: d, predecessors: [c] };
+    const missing: VersionLoader = async (): Promise<undefined> => undefined;
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
-    expect(await ancestorKeyStrings(source, unexpected)).toEqual(new Set([c.toString("hex")]));
-    expect(await isSameOrSuccessor(source, a, unexpected)).toBe(false);
-    expect(await replacementRelationships(source, unexpected)).toHaveLength(2);
+    const access: VersionAccess = { local: missing, remote: unexpected };
+    expect(await ancestorKeyStrings(source, access)).toEqual(new Set([c.toString("hex")]));
+    expect(await isSameOrSuccessor(source, a, access)).toBe(false);
+    expect(await replacementRelationships(source, access)).toHaveLength(2);
 
-    // Explicit body enumeration should request only the advertised object.
+    // Explicit remote permission recovers the missing chain.
+    expect(await isSameOrSuccessor(source, a, { local: missing, remote: load },
+      { fetchRemotePredecessors: true })).toBe(true);
     const bodies: VersionSource[] = [];
-    for await (const body of availableAncestors(source, load)) bodies.push(body);
-    expect(bodies).toEqual([history[2]]);
+    for await (const body of availableAncestors(source, { local: load })) bodies.push(body);
+    expect(bodies).toEqual([...history].reverse());
   });
 
   /**
    * A legacy chain requires extra lookups. Stop as soon as the last slot
-   * fills so an opt-in publication still avoids reading the rest of the chain.
+   * fills so a local publication still avoids reading the rest of the chain.
    */
   it("bounds recursive publication by the requested number of fields", async () => {
     const requests: CubeKey[] = [];
@@ -263,7 +267,7 @@ describe("Unordered replacement claims", () => {
       return load(key);
     };
     const links: Relationship[] = await replacementRelationships({ key: d, predecessors: [c] },
-      read, { followReplacements: true, maxReplacements: 3 });
+      { local: read }, { maxReplacements: 3 });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, c, b]);
     expect(requests).toEqual([c]);
   });
