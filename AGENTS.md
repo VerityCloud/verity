@@ -1,0 +1,187 @@
+# Information and mandatory guidelines for project Verity
+Including for client applications using Verity as a library.
+
+## Overview
+
+Verity is a decentralized, serverless data storage and application framework
+based on eventually-consistent synchronisation of data between independent nodes.
+
+It has four layers:
+1) The core layer in `src/core`.
+   Contains basic functionality (networking, storage, etc).
+   On the core layer, data is handles in terms of *Cubes*, Verity's signature
+   fixed size 1024 byte data blocks (see `doc/cube.md`)
+   The core is rarely touched, only perform changes in `src/core` when you're
+   certain that a core change was requested. If in doubt, ask for confirmation.
+2) The **Common Cube Interface (CCI)** is Verity's API layer.
+   It provides everything an application developer needs to leverage Verity's
+   technology without having to handle low level core primitives.
+3) The Web UI framework in `src/webui` provides primitives to build web applications
+   on top of Verity. While it is optional, assume this is used for web applications
+   unless instructed otherwise.
+4) The actual client application
+
+Before you start coding on Verity, read and familiarise yourself with the [Client Application Guide](doc/clientApplicationGuide.md), which describes how Verity as a library should be used from a client application's point of view. In case your task is to effect changes to Verity itself, still familiarise yourself with the Client Application Guide to ensure your changes follow the same spirit.
+
+### Key Technologies
+This is a TypeScript web application project and the production build is done
+with webpack.
+
+Testing is done with Vitests using the standard NodeJS environment for non-UI
+unit tests and the JSDOM environment for Web UI and end-to-end tests.
+
+The WebUI framework is styled with Bootstrap.
+
+Under the hood, Verity uses libsodium for cryptography.
+
+## Guidelines
+
+### Before you code
+- Understand the Project: In addition to the essential [Client Application Guide](doc/clientApplicationGuide.md), read any additional files as required to understand
+and complete the task at hand. If appropriate, consider reading documentation, source or maybe even tests from as needed to fully understand how to best use the library.
+
+- Plan Your Approach: Before coding, outline your strategy to tackle the task.
+Outline which Verity components you plan to use (or, if that happens to be the task at hand, which ones to change).
+
+### After you code
+- Run `npm run typecheck` to check for any syntax errors
+- Run any tests you wrote
+- At the end, always also run the full test suite (`npm test`)
+- Run `npm run webpack` to ensure the web application builds successfully.
+
+### Coding Guidelines
+#### General
+Write proper TypeScript including type annotations; that includes local variables,
+function declarations etc and also applies in tests.
+In tests, common vitest blocks like describe(), it, beforeEach(), afterEach(),
+beforeAll(), afterAll() etc are exempt from the type annotation requirement.
+
+#### Comments
+Always provide JSDoc for classes, functions, properties etc.
+
+Make sure code is easy to read and include inline comments as appropriate.
+For example, when appropriate, implementation lines should be grouped into
+semantic paragraphs and the paragraph should start with an introductory comment
+explaining what this paragraph will do.
+
+When writing tests, include an introductory comment block above the test
+explaining what the scenario is, what the expected behaviour being verified is,
+and if appropriate which hazard the test will prove to have been prevented.
+Think of this introductory comment block of something like a JSDoc for the test.
+
+### Testing
+
+#### General Testing Principles
+**Thorough Testing is Mandatory:**
+All changes MUST be covered by comprehensive tests, including unit tests
+and end-to-end tests that cover complete workflows.
+Partial testing is insufficient and will lead to rejection of changes.
+
+#### Using testOptions in vitest tests
+When creating tests involving Verity-level components which accept Verity-standard
+options objects (e.g. Identity, or when spawning full VerityNodes), always
+supply the provided testOptions. This ensures tests don't pollute any
+prod environments and provided significant performance benefits.
+- Import `testOptions` from `test/generalTestSetup`
+
+#### Model Unit Testing
+- Model unit tests must be located in the `test/model/` folder.
+- Model unit tests do not involve the UI and thus do not use JSDOM.
+
+#### Controller Unit Testing
+- Controller unit tests must be located in the `test/controller/` folder.
+- Controller unit tests test the business logic and event handlers of the UI
+  controllers, but do not involve the views and do not use the JSDOM environment.
+
+#### UI Unit Testing
+- UI unit tests must be located in the `test/ui/` folder.
+- UI unit tests must use the JSDOM environment to simulate browser behavior.
+- UI unit tests must focus on individual components, ensuring they render
+  correctly and handle user interactions as expected.
+- Unit tests are not end-to-end tests; in unit tests, you should prepare a
+  specific scenario by using model APIs directly to set up the state you want to test.
+  Then, you test that the UI component behaves correctly in that scenario, and
+  if appropriate simulate user input in that scenario. You then verify that the UI
+  reacts correctly to the user input and that any user changes are correctly reflected
+  in the underlying model state.
+
+#### End-to-End Testing
+Whenever applicable, all features must be covered at the very least be one
+end-to-end test scenario in addition to the unit tests you already wrote.
+
+- End-to-end testing must be done through the Web UI using the JSDOM environment.
+- End-to-end tests must be located in the `test/e2e/` folder.
+- End-to-end tests must simulate real user interactions as closely as possible.
+  This includes actions like clicking buttons, filling out forms, and navigating
+  through the application.
+- Whenever applicable, end-to-end tests must involve multiple independent nodes
+  to simulate real-world usage of Verity's decentralized architecture.
+  For example, a test scenario could involve a researcher creating or editing
+  a Questionnaire on one node, participants responding to it on separate nodes,
+  and the researcher viewing the collected responses back on their node.
+
+#### Test coding style
+- Avoid assuming implementation details of prod classes etc which do not form part
+  of the public contract.
+
+- Avoid using ad-hoc mocks such as vi.mock etc.
+  If you absolutely need a mock, consider implementing a proper mock yourself, e.g.
+  by deriving the prod class, or even by having both the prod class and your independent
+  mock implement a common interface.
+
+- Tests should be explicit. Avoid relying on helper functions too much, some code
+  duplication is okay in tests.
+  When using helper functions, this should not impede a reader's ability to follow
+  every single semantic step taken in a test.
+
+- When preparing data structures for testing, avoid using prod methods to assemble
+  them as their behaviour may change over time. Verity applications run on the principle
+  of providing useful data while not assuming their counterparty always does.
+  For example, when we replace a Veritum using a REPLACED relationsship we usually
+  include REPLACED relationsships referring to all previous versions (usually up to a limit of 10);
+  but on the other hand, we must always correctly interpret replacement chains even if
+  the author only ever refers to the directly preceding version.
+
+### Committing
+#### Commit message style
+Prefix your commit messages with the
+name of the changed component(s). This could be a class name (e.g. "Questionnaire: ..."),
+a class and method name (e.g. "QuestionnaireController.selectStudy(): ...", or even the name of a collection
+of functions and the one you changed (e.g. "ResearcherUtil.fetchUnsolicitedParticipants(): ...").
+
+#### Separate commits
+Do not mix test code and implementation code in the same commit.
+
+Working on features often involves changes to model code and UI.
+You should first commit all model changes, then commit all UI changes separately.
+
+#### Repository File Guidelines
+- Only commit source code, configuration files, and documentation that belong to the repository
+- Generated test reports and artifacts are excluded by `.gitignore` and should not be committed
+- Use `git status` to verify only intended files are staged before committing
+- If accidentally committed, use `git rm` to remove them and include the removal in the commit
+
+Files that must never be committed includes:
+- **Build artifacts**: `dist/`, `distweb/`, `coverage/`
+- **Dependencies**: `node_modules/`
+- **IDE files**: `.vscode/`, `.idea/`
+- **Temporary files**: `/tmp/` contents, any temporary scripts created during development
+
+## Repository Structure and Key Locations
+
+### Core Source Code (`/src/`)
+- `src/model/` - Verity Diary Studies (vds) data model
+- `src/webui/` - Web UI controllers and associated views
+
+### Tests (`/test/`)
+- `test/model/` - Model layer tests
+- `test/controller/` - Controller (business logic and event handlers) tests;
+   while these tests test the UI controllers, they are not actual UI tests,
+   do not involve the views and do not use the JSDOM environment
+- `test/ui/` - Web UI tests using the JSDOM environment
+
+### Key Files
+- `package.json` - Dependencies and scripts
+- `tsconfig.json` - TypeScript configuration
+- `vitest.config.ts` - Test configuration
+- `webpack.config.mjs` - Webpack configuration

@@ -26,44 +26,83 @@ It provides best practices suitable for most applications.
 - A **Cockpit** combines a node with the current Identity (e.g. the logged in user)
   and is the normal and preferred application façade.
 
-## General rules
+## Coding guidelines
+### Highest level API
+When implementing functionality, always prefer using the highest-level API.
 
-1. **Use the highest-level API that solves the problem.**
-   Prefer APIs like `Cockpit`, `Identity`, and `Veritum`.
-   Use intermediate-level APIs like `Cube` or `VeritumRetriever` only if there's
-   a specific reason.
-   Don't use the low level Core APIs (`verity/core`).
-2. **Model application data as Verita.**
-   A Veritum is one logical record.
-   Avoid using `Cube`, which is a low level block of exactly 1024 Bytes of data.
-3. **Use a `Cockpit` for data associated with the active Identity.**
-   It publishes, indexes posts, adds authorship hints, adds back-references,
-   and decrypts for its Identity. Do not reproduce that orchestration in application code.
-4. **Reuse Identity objects.**
-   Every application context should share one
-   `IdentityStore`; call `retrieveIdentity()` instead of `new Identity(...)`.
-5. **Pass option objects through.**
-   Option objects should generally be passed through the call chain.
-   When passing options down the call chain, often data (e.g. defaults) is added
-   to the options object at the different levels.
-   As a callee, copy the options object before adding data unless
-   your added data should specifically be passed up to the caller.
-   Conversely, as a caller, copy your options object before passing them on unless
-   you want the callee to be able to modify your options object.
-6. **Accept interfaces at boundaries.**
-   Depend on `VeritumRetrievalInterface`,
-   `VerityNodeIf`, `Veritable`, or the narrowest retrieval interface needed, not
-   `Cockpit`, `VerityNode`, or another concrete implementation.
-7. **Treat network content as hostile.**
-   Validate application and media fields,
-   bound recursion and displayed content, await relationship resolution before
-   trusting it, verify authorship, and sanitize rich text before inserting it in
-   the DOM.
-8. **Make lifecycle and asynchronous work observable.**
-   Return promises, cancel
-   subscriptions/generators where supported, and shut down nodes, stores, and
-   controllers. Controllers register background promises with
-   `registerAsyncOp()` so tests can await `lastAsyncOp` or `allAsyncOps`.
+When using components from Verity, that means always prefer CCI
+components over Core components, e.g. prefer using VerityNode over CoreNode,
+VeritumRetriever over CubeRetriever, etc.
+
+If standardised utils are available, use them over custom implementations, e.g.
+when trying to retrieve notifying Identities, use the notifyingIdentities()
+generator rather than using VeritumRetriever.getNotifications()
+and constructing Identities manually.
+
+### Use a `Cockpit` for data associated with the active Identity
+When retrieving or publishing of data associated to an Identity object
+(e.g. a logged in user), prefer using a Cockpit (from `verity/cci/cockpit`)
+over VeritumRetriever etc. Cockpits automatically handle chores like decrypting
+encrypted Verita on retrieval, or referencing Verita as a post when publishing.
+Avoid reimplementing this functionality yourself in application code.
+
+### Model application data as Verita
+A Veritum is one logical record.
+Avoid using `Cube`, which is a low level block of exactly 1024 Bytes of data.
+Applications can either directly use Veritum as their data model;
+if they implement their custom business logic model classes, those should marshall
+into Verita.
+
+### Avoid reinstatiating the same Identities
+When handling Identities, avoid constructing new ones whenever possible.
+Instead, use IdentityStore.retrieveIdentity() which will construct them for you
+if necessary. In the Web UI, an IdentityStore is always available as
+VerityController.identityStore (all controllers inherit from VerityController).
+
+When using Identity components which accept an IdentityStore
+(either explicitly or through their options param), make sure to pass it.
+
+### Pass through options
+When using Verity components which accept standardised Verity options objects,
+always pass through the options you have unless there is a specific reason not to.
+For example, when working on the Web UI, controllers have an options property.
+
+When passing options down the call chain, often data (e.g. defaults) is added
+to the options object at the different levels.
+As a callee, copy the options object before adding data unless
+your added data should specifically be passed up to the caller.
+Conversely, as a caller, copy your options object before passing them on unless
+you want the callee to be able to modify your options object.
+
+#### Accept interfaces over concrete classes
+When writing functions or methods that accept parameters of Verity components,
+prefer accepting interfaces over concrete classes.
+
+For example, depend on `VeritumRetrievalInterface`, `VerityNodeIf`, `Veritable`,
+or the narrowest retrieval interface needed, not `Cockpit`, `VerityNode`,
+or another concrete implementation.
+
+#### Testability
+Always write code that is testable.
+
+For example, any async operations should return Promises that allow test code
+to await their completion.
+
+All UI Controller code should be written in a way that is still works if no
+views are attached; in that case, UI calls should be no-ops, e.g. by using
+`?.` and `?.()` optional chaining when calling view methods.
+
+#### Treat network content as hostile
+Validate application and media fields,
+bound recursion and displayed content, await relationship resolution before
+trusting it, verify authorship, and sanitize rich text before inserting it in
+the DOM.
+
+#### Make lifecycle and asynchronous work observable
+Return promises, cancel subscriptions/generators where supported, and shut down nodes, stores, and controllers.
+
+WebUI Controllers register background promises with `registerAsyncOp()`
+so tests can await `lastAsyncOp` or `allAsyncOps`.
 
 ## Problem-to-primitive index
 

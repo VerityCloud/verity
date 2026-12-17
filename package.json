@@ -27,7 +27,7 @@
     "build:types": "tsc -p tsconfig.build.json",
     "build:vite": "vite build",
     "build": "npm run build:vite && npm run build:types",
-    "postbuild": "cp README.md LICENSE package.json webpack.base.mjs webpack.veritycommon.mjs dist/; cp -r img dist/; cp -r src/webui/static dist/webui/",
+    "postbuild": "cp README.md LICENSE AGENTS.md package.json webpack.base.mjs webpack.veritycommon.mjs dist/; cp -r img dist/; cp -r src/webui/static dist/webui/",
     "preparetopublish": "npm run build && jq 'del(.private, .scripts, .devDependencies)' package.json > dist/package.json",
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build",
