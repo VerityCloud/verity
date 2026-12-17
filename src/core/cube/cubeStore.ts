@@ -641,7 +641,12 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
 
   activateCube(binaryCube: Buffer): CoreCube {
     return activateCube(
-      binaryCube, this.options.family as Iterable<CubeFamilyDefinition>);
+      binaryCube,
+      // Rationale for cast: Our constructor always normalises
+      // this.options.family into a list, even if the user only
+      // passed a single family or no family at all.
+      this.options.family as Iterable<CubeFamilyDefinition>
+    );
   }
 
   /**

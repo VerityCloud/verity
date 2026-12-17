@@ -284,6 +284,13 @@ export function paddedBuffer(content: string | Buffer = "", length: number): Buf
   return buf;
 }
 
+/**
+ * "Activating" a Cube means instantiating a Cube object from
+ * its binary representation.
+ * @param binaryCube The binary Cube
+ * @param families Which families (parsing rules) to use
+ * @returns A Cube (or Cube-derived) object
+ */
 export function activateCube<cubeClass extends CoreCube>(
     binaryCube: Buffer,
     families: Iterable<CubeFamilyDefinition>,
