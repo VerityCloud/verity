@@ -140,16 +140,18 @@ Applications choose the trusted Identity and the objects their loader accepts.
 An arbitrary post claiming to replace another post is insufficient evidence of authority.
 
 * Each REPLACES target is independently obsolete. Its position makes no
-  chronological guarantee. By default, `ancestorKeys`, `ancestorKeyStrings`,
-  `isSameOrSuccessor` and `VeritableVersionIndex.add` use direct claims only.
-  Passing a key instead of an object may require loading that source.
-* Pass `{ followReplacements: true }` as the final argument to follow older
-  single-link histories. This can read the entire reachable history. Discovery
-  visits direct keys first, skips duplicates and cycles, and continues along
-  other paths when the loader returns `undefined` for unavailable content.
-  `availableAncestors` explicitly requests bodies as the iterator advances,
-  with the same direct-only default.
-* Publish with `replacementRelationships(previous, load, { maxReplacements: 5 })`
+  chronological guarantee. Pass `versionAccess(cockpit)` or
+  `versionAccess(veritumRetriever)` to the versioning helpers. They follow
+  local history by default. A missing root or continuation Cube makes the
+  body unavailable, but its advertised key still counts as obsolete.
+* Use `{ followReplacements: false }` for direct claims only. Otherwise
+  discovery follows all locally available paths, skipping duplicates and
+  cycles. `availableAncestors` yields complete bodies in discovery order.
+* Only `{ fetchRemotePredecessors: true }` enables network retrieval.
+  Applications supplying a custom `VersionAccess` must keep its `local`
+  loader local and may provide a separate `remote` loader. A key supplied
+  instead of a source object is resolved using the same policy.
+* Publish with `replacementRelationships(previous, versionAccess(cockpit), { maxReplacements: 5 })`
   to override the default of ten in `cciConstants.maxReplacements`. The edited
   version occupies the first slot. Remaining slots copy distinct claims in
   discovery order. Recursive publication stops when the budget fills.

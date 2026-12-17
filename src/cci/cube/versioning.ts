@@ -1,3 +1,4 @@
+import type { VeritumRetrievalInterface } from "../veritum/veritumRetriever";
 import { cciConstants } from "../cciDefinitions";
 import { Buffer } from "buffer";
 import type { CubeKey } from "../../core/cube/coreCube.definitions";
@@ -12,7 +13,28 @@ export interface VersionInfo {
 }
 
 export type VersionSource = Veritable | VersionInfo;
-export type VersionLoader = (key: CubeKey) => Promise<VersionSource | undefined>;
+export type VersionLoader<T extends VersionSource = VersionSource> = (key: CubeKey) => Promise<T | undefined>;
+
+/** Separate local access from retrieval that may contact peers. */
+export interface VersionAccess<T extends VersionSource = VersionSource> {
+  /** Read only locally available bodies. */
+  local: VersionLoader<T>;
+  /** Optional network-capable loader for explicit remote retrieval. */
+  remote?: VersionLoader<T>;
+}
+
+/** Adapt a Cockpit or VeritumRetriever while preserving its decryption context. */
+export function versionAccess(retriever: VeritumRetrievalInterface): VersionAccess<Veritable> {
+  return {
+    local: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key, { localOnly: true }),
+    remote: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key),
+  };
+}
+
+/** Choose the local path unless the application explicitly authorises peer requests. */
+function loader<T extends VersionSource>(access: VersionAccess<T>, options: VersionOptions): VersionLoader<T> {
+  return options.fetchRemotePredecessors && access.remote ? access.remote : access.local;
+}
 type VersionReference = VersionSource | CubeKey | string;
 
 /**
@@ -33,8 +55,10 @@ async function referenceKey(value: VersionReference): Promise<CubeKey> {
 
 /** Controls whether readers consult historical bodies for additional claims. */
 export interface VersionOptions {
-  /** Follow indirect links. Defaults to direct claims only. */
+  /** Follow indirect links by default. Set false to use only direct claims. */
   followReplacements?: boolean;
+  /** Permit network requests for missing predecessors. Defaults to false. */
+  fetchRemotePredecessors?: boolean;
 }
 
 /** Publication policy. The field count does not limit membership checks. */
@@ -55,7 +79,7 @@ function publicationLimit(options: ReplacementOptions): number {
  * any bodies so membership checks work even when historical content is missing.
  * Discovery order carries no chronological guarantee.
  */
-export async function* ancestorKeys(value: VersionSource, load: VersionLoader, options: VersionOptions = {}): AsyncGenerator<CubeKey> {
+export async function* ancestorKeys(value: VersionSource, access: VersionAccess, options: VersionOptions = {}): AsyncGenerator<CubeKey> {
   const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
   const pending: CubeKey[] = [];
   let current: VersionSource | undefined = value;
@@ -71,18 +95,18 @@ export async function* ancestorKeys(value: VersionSource, load: VersionLoader, o
         yield key;
       }
     }
-    if (!options.followReplacements || next === pending.length) return;
-    current = await load(pending[next]);
+    if (options.followReplacements === false || next === pending.length) return;
+    current = await loader(access, options)(pending[next]);
   }
 }
 
 /** Copy distinct claims in discovery order without replacing the source itself. */
 export async function inheritedReplacementRelationships(
-  source: VersionSource, load: VersionLoader, options: ReplacementOptions = {},
+  source: VersionSource, access: VersionAccess, options: ReplacementOptions = {},
 ): Promise<Relationship[]> {
   const limit: number = publicationLimit(options);
   const links: Relationship[] = [];
-  for await (const key of ancestorKeys(source, load, options)) {
+  for await (const key of ancestorKeys(source, access, options)) {
     links.push(new Relationship(RelationshipType.REPLACES, key));
     if (links.length === limit) break;
   }
@@ -91,10 +115,10 @@ export async function inheritedReplacementRelationships(
 
 /**
  * Fetch explicitly requested historical bodies lazily in discovery order.
- * Only inspect those bodies for further links when the caller opts in.
+ * Inspect local bodies for further links unless the caller requests direct claims only.
  */
 export async function* availableAncestors<T extends VersionSource>(
-  value: VersionSource, load: (key: CubeKey) => Promise<T | undefined>, options: VersionOptions = {},
+  value: VersionSource, access: VersionAccess<T>, options: VersionOptions = {},
 ): AsyncGenerator<T> {
   // Recursive discovery revisits a yielded key to examine its links. Reuse
   // the body until then, including an unavailable result, without a second fetch.
@@ -105,31 +129,31 @@ export async function* availableAncestors<T extends VersionSource>(
     pending.delete(id);
     return body;
   };
-  for await (const key of ancestorKeys(value, consume, options)) {
-    const body: T | undefined = await load(key);
-    if (options.followReplacements) pending.set(keyVariants(key).keyString, body);
+  for await (const key of ancestorKeys(value, { local: consume }, options)) {
+    const body: T | undefined = await loader(access, options)(key);
+    if (options.followReplacements !== false) pending.set(keyVariants(key).keyString, body);
     if (body) yield body;
   }
 }
 
 /** Collect canonical keys for batch filtering and incremental replacement. */
-export async function ancestorKeyStrings(value: VersionSource, load: VersionLoader, options: VersionOptions = {}): Promise<Set<string>> {
+export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: VersionOptions = {}): Promise<Set<string>> {
   const keys: Set<string> = new Set();
-  for await (const key of ancestorKeys(value, load, options)) keys.add(keyVariants(key).keyString);
+  for await (const key of ancestorKeys(value, access, options)) keys.add(keyVariants(key).keyString);
   return keys;
 }
 
 /** Directional match. An old version cannot fulfil a requirement for a newer one. */
 export async function isSameOrSuccessor(
-  candidate: VersionReference, required: VersionReference, load: VersionLoader, options: VersionOptions = {},
+  candidate: VersionReference, required: VersionReference, access: VersionAccess, options: VersionOptions = {},
 ): Promise<boolean> {
   const target: CubeKey = await referenceKey(required);
   const key: CubeKey = await referenceKey(candidate);
   if (key.equals(target)) return true;
   const source: VersionSource | undefined =
-    typeof candidate === "string" || Buffer.isBuffer(candidate) ? await load(key) : candidate;
+    typeof candidate === "string" || Buffer.isBuffer(candidate) ? await loader(access, options)(key) : candidate;
   if (!source) return false;
-  for await (const ancestor of ancestorKeys(source, load, options)) {
+  for await (const ancestor of ancestorKeys(source, access, options)) {
     if (ancestor.equals(target)) return true;
   }
   return false;
@@ -137,15 +161,15 @@ export async function isSameOrSuccessor(
 
 /** Put the supplied predecessor first, then copy claims until the field budget is exhausted. */
 export async function replacementRelationships(
-  previous: VersionReference, load: VersionLoader, options: ReplacementOptions = {},
+  previous: VersionReference, access: VersionAccess, options: ReplacementOptions = {},
 ): Promise<Relationship[]> {
   const limit: number = publicationLimit(options);
   const key: CubeKey = await referenceKey(previous);
   const result: Relationship[] = [new Relationship(RelationshipType.REPLACES, key)];
   if (limit === 1) return result;
   const source: VersionSource | undefined =
-    typeof previous === "string" || Buffer.isBuffer(previous) ? await load(key) : previous;
-  if (source) result.push(...await inheritedReplacementRelationships(source, load, { ...options, maxReplacements: limit - 1 }));
+    typeof previous === "string" || Buffer.isBuffer(previous) ? await loader(access, options)(key) : previous;
+  if (source) result.push(...await inheritedReplacementRelationships(source, access, { ...options, maxReplacements: limit - 1 }));
   return result;
 }
 
@@ -189,7 +213,7 @@ export class VeritableVersionIndex<T = Veritable> {
   }
 
   /** Convenience for callers consuming Veritables directly. */
-  async add(value: T & Veritable, load: VersionLoader, options: VersionOptions = {}): Promise<boolean> {
-    return this.record(await value.getKeyString(), value, await ancestorKeyStrings(value, load, options));
+  async add(value: T & Veritable, access: VersionAccess, options: VersionOptions = {}): Promise<boolean> {
+    return this.record(await value.getKeyString(), value, await ancestorKeyStrings(value, access, options));
   }
 }

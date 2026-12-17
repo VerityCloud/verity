@@ -21,14 +21,20 @@ import { Identity } from "../identity/identity";
 import { MetadataEnhancedRetrieval, resolveRels, ResolveRelsOptions, resolveRelsRecursive, ResolveRelsRecursiveOptions, ResolveRelsRecursiveResult, ResolveRelsResult } from "./veritumRetrievalUtil";
 
 export interface VeritumRetrievalInterface<OptionsType = CubeRequestOptions> extends CubeRetrievalInterface<OptionsType> {
-  getVeritum(key: CubeKey|string, options?: OptionsType): Promise<Veritum>;
+  getVeritum(key: CubeKey|string, options?: OptionsType & LocalRetrievalOptions): Promise<Veritum>;
 
   // HACKHACK: subscribeNotifications() should actually be mandated by
   //   CubeRetrievalInterface, but CubeStore does not yet implement it
   subscribeNotifications(keyInput: NotificationKey | string, options?: GetNotificationsOptions): CancellableGenerator<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>>;
 }
 
-export interface GetVeritumOptions extends CubeRequestOptions, ResolveRelsOptions {
+/** Restrict reconstruction of a Veritum to locally stored chunks. */
+export interface LocalRetrievalOptions {
+  /** Never schedule a request for the root or any continuation Cube. */
+  localOnly?: boolean;
+}
+
+export interface GetVeritumOptions extends CubeRequestOptions, ResolveRelsOptions, LocalRetrievalOptions {
   /**
    * If true, return a unified metadata container object, containing the
    * veritum as its `main` property.
@@ -127,8 +133,27 @@ export class VeritumRetriever
     });
   }
 
-  // Overloads:
-  // - Auto-resolving relationships, single level
+  /**
+   * Read continuations in wire order without the network scheduler. An incomplete
+   * chain cannot be used as evidence about a historical publication.
+   */
+  private async localChunks(key: CubeKey | string, options: GetVeritumOptions): Promise<Cube[]> {
+    const pending: (CubeKey | string)[] = [key];
+    const seen: Set<string> = new Set();
+    const chunks: Cube[] = [];
+    for (const next of pending) {
+      const id: string = keyVariants(next).keyString;
+      if (seen.has(id)) return [];
+      seen.add(id);
+      const chunk: Cube | undefined = await this.cubeStore.getCube<Cube>(next, options);
+      if (!chunk) return [];
+      chunks.push(chunk);
+      for (const link of chunk.getRelationships(RelationshipType.CONTINUED_IN)) pending.push(link.remoteKey);
+    }
+    return chunks;
+  }
+
+  // Overloads for relationship resolution and plain retrieval.
   getVeritum(
       key: CubeKey | string,
       options: {resolveRels: true, metadata?: true} & GetCubeOptionsT & GetVeritumOptions & ResolveRelsOptions,
@@ -157,8 +182,9 @@ export class VeritumRetriever
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
 
     // Request this Veritum's chunk Cubes
-    const chunks: Cube[] = await ArrayFromAsync(
-      this.getContinuationChunks(key, options));
+    const chunks: Cube[] = options.localOnly
+      ? await this.localChunks(key, options)
+      : await ArrayFromAsync(this.getContinuationChunks(key, options));
     // maybe TODO: get rid of ugly Array conversion?
 
     // If auto-decryption was requested, prepare the necessary params
