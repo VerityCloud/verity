@@ -4,7 +4,7 @@ import type { CubeKey } from "../../../src/core/cube/coreCube.definitions";
 import { Cube } from "../../../src/cci/cube/cube";
 import { VerityField } from "../../../src/cci/cube/verityField";
 import { Relationship, RelationshipType } from "../../../src/cci/cube/relationship";
-import { availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
+import { inheritedReplacementRelationships, availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
   VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionSource } from "../../../src/cci/cube/versioning";
 
 describe("Veritable histories", (): void => {
@@ -31,8 +31,10 @@ describe("Veritable histories", (): void => {
     expect(await isSameOrSuccessor(last, await first.getKeyString(), unexpected)).toBe(true);
     expect(await isSameOrSuccessor(first, last, unexpected)).toBe(false);
 
-    // Reaching the publication limit must also stop before the next retrieval.
-    const links: Relationship[] = await replacementRelationships(last, unexpected, 2);
+    // A one-link publication needs only its explicit predecessor. Ranking
+    // multiple candidates can require inspecting their own relationships.
+    expect(await replacementRelationships(last, unexpected, 1)).toHaveLength(1);
+    const links: Relationship[] = await replacementRelationships(last, missing, 2);
     expect(links.map((rel: Relationship): string => rel.remoteKeyString))
       .toEqual([await last.getKeyString(), await middle.getKeyString()]);
   });
@@ -85,5 +87,137 @@ describe("Veritable histories", (): void => {
     const back: VersionInfo = { key: b, predecessors: [a] };
     expect(await ancestorKeyStrings({ key: a, predecessors: [b] },
       async (): Promise<VersionInfo> => back)).toEqual(new Set([await middle.getKeyString()]));
+  });
+});
+
+describe("Unordered replacement claims", () => {
+  // Specify the remote links independently of our own publication algorithm.
+  const a: CubeKey = Buffer.alloc(32, 1) as CubeKey;
+  const b: CubeKey = Buffer.alloc(32, 2) as CubeKey;
+  const c: CubeKey = Buffer.alloc(32, 3) as CubeKey;
+  const d: CubeKey = Buffer.alloc(32, 4) as CubeKey;
+  const history: VersionInfo[] = [
+    { key: a, predecessors: [] },
+    { key: b, predecessors: [a] },
+    { key: c, predecessors: [b] },
+  ];
+
+  /** Resolve the single-link history by key, independent of object identity. */
+  const load: VersionLoader = async (key: CubeKey): Promise<VersionInfo | undefined> =>
+    history.find((version: VersionInfo): boolean => version.key.equals(key));
+
+  /**
+   * Every advertised target is obsolete. Vary order, coverage and repetition
+   * to catch readers that follow only the final field or stop at a duplicate.
+   */
+  it.each([
+    { targets: [b, c], scenario: "reversed fields" },
+    { targets: [c, a], scenario: "a skipped generation" },
+    { targets: [a, a, c], scenario: "a duplicate before a distinct field" },
+  ])("finds all ancestors with $scenario", async ({ targets }) => {
+    const source: VersionInfo = { key: d, predecessors: targets };
+    expect(await ancestorKeyStrings(source, load)).toEqual(
+      new Set([a, b, c].map((key: CubeKey): string => key.toString("hex"))));
+  });
+
+  /**
+   * A missing final target must not hide an older object reachable through
+   * another link. The missing key itself still counts as obsolete.
+   */
+  it("explores other paths across a gap", async () => {
+    const source: VersionInfo = { key: d, predecessors: [b, c] };
+    const partial: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> =>
+      key.equals(c) ? undefined : load(key);
+    expect(await isSameOrSuccessor(source, a, partial)).toBe(true);
+    expect(await isSameOrSuccessor(source, c, partial)).toBe(true);
+  });
+
+  /**
+   * A path back to the root and a repeated target must leave independent
+   * paths usable. Count requests to catch repeated network retrievals.
+   */
+  it("skips cyclic and overlapping edges without losing siblings", async () => {
+    const requests: CubeKey[] = [];
+    const source: VersionInfo = { key: d, predecessors: [b, c] };
+    const read: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
+      requests.push(key);
+      return key.equals(c) ? { key: c, predecessors: [d, b] } : load(key);
+    };
+
+    // Exhaust the history so even redundant lookups after the last result count.
+    const bodies: CubeKey[] = [];
+    for await (const body of availableAncestors(source, read)) {
+      if ("key" in body) bodies.push(body.key);
+    }
+    expect(bodies).toEqual([c, b, a]);
+    expect(requests).toHaveLength(3);
+    expect(new Set(requests)).toEqual(new Set([a, b, c]));
+  });
+
+  /**
+   * Two authors encode the same relationships in different orders. Neither
+   * order may keep a stale post current or change which successor wins.
+   */
+  it("retires the same posts for either field order", async () => {
+    for (const targets of [[b, c], [c, b]]) {
+      const index: VeritableVersionIndex<VersionInfo> = new VeritableVersionIndex();
+      for (const version of history) index.record(version.key.toString("hex"), version, []);
+      const source: VersionInfo = { key: d, predecessors: targets };
+      index.record(d.toString("hex"), source, await ancestorKeyStrings(source, load));
+      expect([...index.current.values()]).toEqual([source]);
+      expect(index.latest(a.toString("hex"))).toBe(d.toString("hex"));
+    }
+  });
+
+  /**
+   * A counterparty lists the oldest key first. Rank the known chain before
+   * truncation so the next publication keeps the most recent predecessors.
+   */
+  it("puts the edited version first and reconstructs the remaining order", async () => {
+    const source: VersionInfo = { key: d, predecessors: [a, b, c] };
+    const links: Relationship[] = await replacementRelationships(source, load, 3);
+    expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, c, b]);
+  });
+
+  /**
+   * A relay re-encodes a history with a gap. Keep unavailable claims in
+   * discovery order where the remaining evidence cannot distinguish them.
+   */
+  it("preserves unresolved targets without replacing the relayed object", async () => {
+    const source: VersionInfo = { key: d, predecessors: [c, a, b, a] };
+    const missing: VersionLoader = async (): Promise<undefined> => undefined;
+    const links: Relationship[] = await inheritedReplacementRelationships(source, missing);
+    expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([c, a, b]);
+  });
+
+  /**
+   * A cycle among historical bodies cannot be ranked. Still retain each
+   * member once, and keep an unrelated, rankable claim visible.
+   */
+  it("retains cyclic ancestors alongside independent claims", async () => {
+    const source: VersionInfo = { key: d, predecessors: [a, c] };
+    const cyclic: VersionLoader = async (key: CubeKey): Promise<VersionInfo> =>
+      ({ key, predecessors: key.equals(a) ? [b] : key.equals(b) ? [a] : [] });
+    const links: Relationship[] = await inheritedReplacementRelationships(source, cyclic);
+    expect(links).toHaveLength(3);
+    expect(new Set(links.map((link: Relationship): CubeKey => link.remoteKey))).toEqual(new Set([a, b, c]));
+  });
+
+  /**
+   * An author advertises eleven versions oldest first. Rank the whole
+   * chain before selecting ten fields so recent links survive truncation.
+   */
+  it("applies the default ten-field limit after ranking", async () => {
+    const keys: CubeKey[] = Array.from({ length: 11 },
+      (_: unknown, i: number): CubeKey => Buffer.alloc(32, i + 10) as CubeKey);
+    const source: VersionInfo = { key: d, predecessors: keys };
+    const read: VersionLoader = async (key: CubeKey): Promise<VersionInfo> => {
+      const index: number = keys.findIndex((candidate: CubeKey): boolean => key.equals(candidate));
+      return { key, predecessors: index > 0 ? [keys[index - 1]] : [] };
+    };
+
+    // The supplied source consumes one slot, leaving nine for earlier claims.
+    const links: Relationship[] = await replacementRelationships(source, read);
+    expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, ...keys.slice(2).reverse()]);
   });
 });
