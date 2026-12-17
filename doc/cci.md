@@ -132,6 +132,34 @@ Codes 128 and above are reserved for application-specific usage.
 
 **Next Cube Reference**: Contains the 32-byte key of the target cube. Facilitates the assembly of content spanning multiple cubes by concatenating the field prior to this field with the first field of the same type in the referenced cube. This may be chained multiple times for content of arbitrary length.
 
+## Versioned posts
+
+The helpers in `cci/cube/versioning` accept a `Veritable` (Cube or Veritum) or a
+`VersionInfo` projection for applications that parse publications into domain models.
+Applications choose the trusted Identity and the objects their loader accepts.
+An arbitrary post claiming to replace another post is insufficient evidence of authority.
+
+* When publishing, pass the previous key or object and a loader to
+  `replacementRelationships`. Encode the returned relationships in order. The
+  immediate predecessor comes first, followed by older versions, up to ten by
+  default. Update the author's post list to advertise the successor and remove
+  its predecessor.
+* When reading, `ancestorKeys` yields explicit keys before retrieving any
+  historical bodies. It continues from the oldest advertised key, including for
+  single-link posts. A loader should return `undefined` for unavailable content.
+  `availableAncestors` enumerates retrievable bodies. `isSameOrSuccessor` checks
+  ancestry in one direction.
+* Use a separate `VeritableVersionIndex` for each trusted collection. Supply only
+  accepted posts with one authoritative successor per predecessor. Use `add`
+  for Veritables or `record` for parsed models with resolved ancestor keys.
+  Rebuild from the authoritative list when changing collections. The index
+  processes additions and replacement links, and does not infer withdrawals.
+
+Use `cci/identity/postListener` to subscribe to one or more Identities before
+enumerating their posts. Each `begin()` starts an independent serial queue.
+Check `isCurrent(generation)` after asynchronous retrieval before applying its
+result. Call `stop()` to detach handlers and `await drain()` before closing storage.
+
 ## Identity
 A CCI Identity describe a particular user.
 At the core of each Identity is its root Cube, a user-owned (P)MUC type Cube.
