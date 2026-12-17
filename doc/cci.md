@@ -139,24 +139,22 @@ The helpers in `cci/cube/versioning` accept a `Veritable` (Cube or Veritum) or a
 Applications choose the trusted Identity and the objects their loader accepts.
 An arbitrary post claiming to replace another post is insufficient evidence of authority.
 
-* When publishing, pass the previous key or object and a loader to
-  `replacementRelationships`. Encode the returned relationships in order. The
-  immediate predecessor comes first, followed by older versions, up to ten by
-  default. Update the author's post list to advertise the successor and remove
-  its predecessor.
-* When reading, `ancestorKeys` yields explicit keys before retrieving any
-  historical bodies. Each REPLACES relationship independently declares its
-  target obsolete. Field order is a publishing convention and carries no
-  chronological guarantee. Traversal follows every reachable relationship
-  once per key, continuing across duplicates, cycles and missing bodies.
-  A loader should return `undefined` for unavailable content.
-* For history views, `availableAncestors` lists retrievable bodies and
-  `inheritedReplacementRelationships` re-encodes existing claims, including
-  unavailable targets, without adding the source itself. Both use relationships
-  among ancestors to put successors first, falling back to discovery order
-  where evidence is incomplete. Ranking can require reading the whole history
-  even when publication is limited to ten fields. `isSameOrSuccessor` checks
-  ancestry in one direction.
+* Each REPLACES target is independently obsolete. Its position makes no
+  chronological guarantee. By default, `ancestorKeys`, `ancestorKeyStrings`,
+  `isSameOrSuccessor` and `VeritableVersionIndex.add` use direct claims only.
+  Passing a key instead of an object may require loading that source.
+* Pass `{ followReplacements: true }` as the final argument to follow older
+  single-link histories. This can read the entire reachable history. Discovery
+  visits direct keys first, skips duplicates and cycles, and continues along
+  other paths when the loader returns `undefined` for unavailable content.
+  `availableAncestors` explicitly requests bodies as the iterator advances,
+  with the same direct-only default.
+* Publish with `replacementRelationships(previous, load, { maxReplacements: 5 })`
+  to override the default of ten in `cciConstants.maxReplacements`. The edited
+  version occupies the first slot. Remaining slots copy distinct claims in
+  discovery order. Recursive publication stops when the budget fills.
+  `inheritedReplacementRelationships` copies claims without adding the source.
+  Update the author's post list to advertise the successor and remove its predecessor.
 * Use a separate `VeritableVersionIndex` for each trusted collection. Supply only
   accepted posts with one authoritative successor per predecessor. Use `add`
   for Veritables or `record` for parsed models with resolved ancestor keys.
