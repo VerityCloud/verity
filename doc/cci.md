@@ -145,9 +145,17 @@ An arbitrary post claiming to replace another post is insufficient evidence of a
   default. Update the author's post list to advertise the successor and remove
   its predecessor.
 * When reading, `ancestorKeys` yields explicit keys before retrieving any
-  historical bodies. It continues from the oldest advertised key, including for
-  single-link posts. A loader should return `undefined` for unavailable content.
-  `availableAncestors` enumerates retrievable bodies. `isSameOrSuccessor` checks
+  historical bodies. Each REPLACES relationship independently declares its
+  target obsolete. Field order is a publishing convention and carries no
+  chronological guarantee. Traversal follows every reachable relationship
+  once per key, continuing across duplicates, cycles and missing bodies.
+  A loader should return `undefined` for unavailable content.
+* For history views, `availableAncestors` lists retrievable bodies and
+  `inheritedReplacementRelationships` re-encodes existing claims, including
+  unavailable targets, without adding the source itself. Both use relationships
+  among ancestors to put successors first, falling back to discovery order
+  where evidence is incomplete. Ranking can require reading the whole history
+  even when publication is limited to ten fields. `isSameOrSuccessor` checks
   ancestry in one direction.
 * Use a separate `VeritableVersionIndex` for each trusted collection. Supply only
   accepted posts with one authoritative successor per predecessor. Use `add`

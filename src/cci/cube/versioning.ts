@@ -14,7 +14,10 @@ export type VersionSource = Veritable | VersionInfo;
 export type VersionLoader = (key: CubeKey) => Promise<VersionSource | undefined>;
 type VersionReference = VersionSource | CubeKey | string;
 
-/** REPLACES order is significant. The first target is the immediate predecessor. */
+/**
+ * Return every obsolete target in field order. Publishers should list the
+ * immediate predecessor first, but readers cannot assume this.
+ */
 export function predecessorKeys(value: VersionSource): readonly CubeKey[] {
   return "predecessors" in value ? value.predecessors :
     value.getRelationships(RelationshipType.REPLACES).map((rel: Relationship): CubeKey => rel.remoteKey);
@@ -28,41 +31,111 @@ async function referenceKey(value: VersionReference): Promise<CubeKey> {
 }
 
 /**
- * Read a linear history newest first. Yield advertised keys before fetching any
- * content, so unavailable objects still count. Older single-link publications
- * simply require more lookups. Callers supply their own retrieval and trust policy.
+ * Yield each reachable obsolete key once. Visit direct claims before loading
+ * any bodies so membership checks work even when historical content is missing.
+ * Discovery order carries no chronological guarantee.
  */
 export async function* ancestorKeys(value: VersionSource, load: VersionLoader): AsyncGenerator<CubeKey> {
   const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
+  const pending: CubeKey[] = [];
   let current: VersionSource | undefined = value;
-  while (current) {
-    const keys: readonly CubeKey[] = predecessorKeys(current);
-    if (!keys.length) return;
-    for (const key of keys) {
-      const id: string = keyVariants(key).keyString;
-      if (seen.has(id)) return;
-      seen.add(id);
-      yield key;
+
+  // Breadth-first traversal keeps other paths alive across gaps and cycles.
+  for (let next: number = 0; ; next++) {
+    if (current) {
+      for (const key of predecessorKeys(current)) {
+        const id: string = keyVariants(key).keyString;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        pending.push(key);
+        yield key;
+      }
     }
-    current = await load(keys[keys.length - 1]);
+    if (next === pending.length) return;
+    current = await load(pending[next]);
   }
 }
 
+/** A referenced version can be obsolete even when its body is unavailable. */
+interface HistoricalVersion<T> {
+  /** Advertised key, retained for publication across gaps. */
+  key: CubeKey;
+  /** Historical content retrieved during discovery. */
+  body?: T;
+  /** Number of known newer ancestors still to be listed before this one. */
+  incoming: number;
+}
+
 /**
- * Enumerate retrievable versions for a history view. Missing bodies do not hide
- * older advertised versions. Reuse the last lookup when traversal follows its links.
+ * Order the reachable history by evidence from the ancestors themselves.
+ * Each edge places its source before its target. Discovery order breaks ties
+ * when missing content leaves multiple possible orders.
  */
+async function orderedHistory<T extends VersionSource>(
+  value: VersionSource, load: (key: CubeKey) => Promise<T | undefined>,
+): Promise<HistoricalVersion<T>[]> {
+  const history: Map<string, HistoricalVersion<T>> = new Map();
+
+  // Retain the bodies retrieved by ancestorKeys so the editor never fetches twice.
+  const read: VersionLoader = async (key: CubeKey): Promise<T | undefined> => {
+    const entry: HistoricalVersion<T> = history.get(keyVariants(key).keyString);
+    entry.body = await load(key);
+    return entry.body;
+  };
+  for await (const key of ancestorKeys(value, read)) {
+    history.set(keyVariants(key).keyString, { key, incoming: 0 });
+  }
+
+  /** Count edges among ancestors only. A link back to the root cannot retire it. */
+  function* targets(entry: HistoricalVersion<T>): Generator<HistoricalVersion<T>> {
+    if (!entry.body) return;
+    for (const key of predecessorKeys(entry.body)) {
+      const target: HistoricalVersion<T> | undefined = history.get(keyVariants(key).keyString);
+      if (target && target !== entry) yield target;
+    }
+  }
+  for (const entry of history.values()) {
+    for (const target of targets(entry)) target.incoming++;
+  }
+
+  // Kahn's algorithm appends each target when its last newer version is emitted.
+  const ordered: HistoricalVersion<T>[] = [...history.values()].filter(
+    (entry: HistoricalVersion<T>): boolean => entry.incoming === 0);
+  for (const entry of ordered) {
+    for (const target of targets(entry)) {
+      if (--target.incoming === 0) ordered.push(target);
+    }
+  }
+
+  // Malformed cycles have no chronological solution. Preserve all remaining claims.
+  for (const entry of history.values()) {
+    if (entry.incoming > 0) ordered.push(entry);
+  }
+  return ordered;
+}
+
+/** Default number of REPLACES fields written by a publisher. */
+const defaultReplacementLimit: number = 10;
+
+/**
+ * Re-encode existing claims without declaring the source itself obsolete.
+ * Include unavailable keys and apply the field limit only after ranking.
+ */
+export async function inheritedReplacementRelationships(
+  source: VersionSource, load: VersionLoader, limit: number = defaultReplacementLimit,
+): Promise<Relationship[]> {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Expected a positive replacement limit");
+  const history: HistoricalVersion<VersionSource>[] = await orderedHistory(source, load);
+  return history.slice(0, limit).map((entry: HistoricalVersion<VersionSource>): Relationship =>
+    new Relationship(RelationshipType.REPLACES, entry.key));
+}
+
+/** List retrievable bodies newest first wherever replacement evidence permits. */
 export async function* availableAncestors<T extends VersionSource>(
   value: VersionSource, load: (key: CubeKey) => Promise<T | undefined>,
 ): AsyncGenerator<T> {
-  let lastKey: CubeKey | undefined;
-  let lastValue: T | undefined;
-  const read: VersionLoader = (key: CubeKey): Promise<T | undefined> =>
-    lastKey?.equals(key) ? Promise.resolve(lastValue) : load(key);
-  for await (const key of ancestorKeys(value, read)) {
-    lastValue = await load(key);
-    lastKey = key;
-    if (lastValue) yield lastValue;
+  for (const entry of await orderedHistory(value, load)) {
+    if (entry.body) yield entry.body;
   }
 }
 
@@ -89,9 +162,9 @@ export async function isSameOrSuccessor(
   return false;
 }
 
-/** Build ordered REPLACES relationships without fetching beyond the publication limit. */
+/** Put the supplied predecessor first, then rank known history before applying the field limit. */
 export async function replacementRelationships(
-  previous: VersionReference, load: VersionLoader, limit: number = 10,
+  previous: VersionReference, load: VersionLoader, limit: number = defaultReplacementLimit,
 ): Promise<Relationship[]> {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Expected a positive replacement limit");
   const key: CubeKey = await referenceKey(previous);
@@ -99,12 +172,7 @@ export async function replacementRelationships(
   if (limit === 1) return result;
   const source: VersionSource | undefined =
     typeof previous === "string" || Buffer.isBuffer(previous) ? await load(key) : previous;
-  if (source) {
-    for await (const ancestor of ancestorKeys(source, load)) {
-      result.push(new Relationship(RelationshipType.REPLACES, ancestor));
-      if (result.length === limit) break;
-    }
-  }
+  if (source) result.push(...await inheritedReplacementRelationships(source, load, limit - 1));
   return result;
 }
 
