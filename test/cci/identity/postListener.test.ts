@@ -6,10 +6,16 @@ import { PostListener, type PostHandler } from "../../../src/cci/identity/postLi
 
 describe("PostListener", (): void => {
   /**
-   * Restart while one handler runs and another waits. The old queue must skip
-   * pending deliveries while drain still protects resources used by the running handler.
+   * A reader update is queued behind a running author callback when the user navigates away.
+   * Both subscriptions must detach and the queued update must never run. The running
+   * callback still owns resources, so drain must wait for it.
+   *
+   * Detaching listeners alone cannot cancel events already queued. Draining too early could
+   * close storage while the old handler is still using it.
    */
   it("invalidates queued work on navigation and drains work from the previous visit", async (): Promise<void> => {
+    // Observe both sources through one listener so the reader event queues behind the
+    // author.
     const author: EventEmitter = new EventEmitter();
     const reader: EventEmitter = new EventEmitter();
     let release: () => void;
@@ -30,10 +36,16 @@ describe("PostListener", (): void => {
     // Navigating detaches both identities and invalidates their queued update.
     listener.begin();
     reader.emit("postKeyAdded");
+
+    // Start draining while the original callback is still blocked. A resolved drain here
+    // would permit premature shutdown.
     let drained: boolean = false;
     const drain: Promise<void> = listener.drain().then((): void => { drained = true; });
     await Promise.resolve();
     expect(drained).toBe(false);
+
+    // Release the running callback and verify that neither queued nor subsequent reader
+    // events escaped.
     release();
     await drain;
     expect(refresh).not.toHaveBeenCalled();
@@ -42,10 +54,12 @@ describe("PostListener", (): void => {
   });
 
   /**
-   * A post stalls and fails while a reply from another Identity and a second post
-   * arrive. Both sources must share one ordered queue that continues after failure.
-   * Otherwise a reply could race the first post or one failed load could block all
-   * later updates.
+   * An author post, a reader response and a second author post arrive in order. The first
+   * handler blocks and then rejects. The response must wait for that failure and still run
+   * before the second author callback.
+   *
+   * Independent queues could apply the response too soon. An unhandled rejection in one
+   * shared queue could prevent all future deliveries.
    */
   it("serializes both sources and resumes after a failed delivery", async (): Promise<void> => {
     // Use separate emitters to control arrival order without relying on network timing.
@@ -87,9 +101,12 @@ describe("PostListener", (): void => {
   });
 
   /**
-   * The caller observes the same Identity again while a previous delivery is still running.
-   * The new visit must process its post immediately and the old callback must ignore its
-   * result. This keeps a slow lookup from blocking or overwriting the reopened view.
+   * A user reopens a page while the previous visit is still processing the same post. The
+   * new visit must be able to finish first. When the old callback resumes it must recognise
+   * that its visit expired and skip the view update.
+   *
+   * Waiting for the previous queue would stall navigation. Accepting a late write could
+   * overwrite the newly rendered page.
    */
   it("starts a fresh visit immediately while the old delivery is still in flight", async (): Promise<void> => {
     // Signal when each handler reaches the relevant point so the visits overlap

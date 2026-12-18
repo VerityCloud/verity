@@ -65,11 +65,16 @@ describe('VeritumRetriever', () => {
   });
 
   /**
-   * An obsolete post may be missing or only partially stored. Neither case
-   * may schedule network traffic or expose claims from an incomplete Veritum.
-   * Once the continuation arrives, local traversal must learn its older link.
+   * The current post names a historical Veritum split across several Cubes. Its key is
+   * obsolete even when no chunks are stored. Its own claim about an older post becomes
+   * usable only once every chunk is local.
+   *
+   * Checking just the root could expose partial data or trigger a peer request for a
+   * continuation. Neither a missing root nor a missing continuation should reach the
+   * scheduler.
    */
   it('resolves replacement chains exclusively from complete local Verita', async () => {
+    // Force a real split with an oversized payload and put the older claim before it.
     const older: CubeKey = Buffer.alloc(32, 8) as CubeKey;
     const previous: Veritum = new Veritum({ ...testCciOptions, family: cciFamily, fields: [
       VerityField.RelatesTo(RelationshipType.REPLACES, older), VerityField.Payload(tooLong),
@@ -84,6 +89,9 @@ describe('VeritumRetriever', () => {
     try {
       const direct: Set<string> = new Set([key.toString('hex')]);
       expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
+
+      // Store just the root. The visible claim in that fragment must not count as a
+      // complete record.
       await cubeStore.addCube(chunks[0]);
       expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
 

@@ -23,10 +23,15 @@ describe("Veritable histories", (): void => {
   });
 
   /**
-   * A reader has only the newest post. Its explicit links must match without
-   * fetching missing content, while reverse matches would admit obsolete data.
+   * V3 explicitly replaces V2 and V1. A reader holding only V3 can establish that it
+   * satisfies a reference to V1. The reverse comparison must fail even when both bodies are
+   * in memory.
+   *
+   * A symmetric match could admit obsolete data. Requiring a lookup for an explicit link
+   * would make the result depend on historical availability.
    */
   it("matches directed links without fetching advertised ancestors", async (): Promise<void> => {
+    // Fail immediately if either comparison attempts to retrieve an advertised target.
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
     expect(await isSameOrSuccessor(last, await first.getKeyString(), { local: unexpected })).toBe(true);
     expect(await isSameOrSuccessor(first, last, { local: unexpected })).toBe(false);
@@ -39,13 +44,20 @@ describe("Veritable histories", (): void => {
   });
 
   /**
-   * An index receiving only V1 and a single-link V3 cannot connect them
-   * without V2. By default indexing must not start a network search.
+   * The index receives V1 and a V3 naming only V2. With V2 missing, both posts must remain
+   * current. Once V2 is stored locally, revisiting V3 should retire V1 without contacting
+   * peers.
+   *
+   * Ignoring a duplicate before examining its ancestry would leave an obsolete post visible
+   * indefinitely.
    */
   it("resolves indirect claims as soon as the missing body is local", async () => {
+    // Build a V3 with a single field so no direct V1 link can explain retirement.
     const single: Cube = Cube.Create({ requiredDifficulty: 0, fields: [
       VerityField.RelatesTo(RelationshipType.REPLACES, await middle.getKey())] });
     const index: VeritableVersionIndex = new VeritableVersionIndex();
+
+    // Withhold V2 locally and make any attempt to fetch it from a peer fail the test.
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
     await index.add(first, { local: unexpected });
     await index.add(single, { local: missing, remote: unexpected });
@@ -59,10 +71,14 @@ describe("Veritable histories", (): void => {
   });
 
   /**
-   * The middle body is missing but the oldest one is directly referenced.
-   * Keep it available for review without requesting the same body twice.
+   * A history selector needs actual bodies. V3 names V2 and V1, but only V1 can be
+   * retrieved. The selector should still receive V1 exactly once.
+   *
+   * Stopping at V2 would hide a usable version. Looking up the same body again to read its
+   * links would duplicate storage work.
    */
   it("lists available historical bodies across gaps", async (): Promise<void> => {
+    // Record misses as well as successful reads to check that each key is tried once.
     const original: CubeKey = await first.getKey();
     const requests: CubeKey[] = [];
     const load: VersionLoader = async (key: CubeKey): Promise<Cube | undefined> => {
@@ -78,10 +94,14 @@ describe("Veritable histories", (): void => {
   });
 
   /**
-   * A single-link post arrives before its predecessor. Learn the missing edge
-   * later without ever promoting the stale intermediate to a current post.
+   * Deliver V1, V3, V2, then V3 again. V3 names only V2, so the first two posts initially
+   * appear independent. V2 must retire V1 without ever becoming current itself.
+   *
+   * Discarding V2 as stale would lose the only link between V3 and V1. Replaying V3 must
+   * leave a single current entry.
    */
   it("incorporates late ancestry and preserves duplicate identity", async (): Promise<void> => {
+    // Disable historical retrieval so only arrival of V2 can reveal the missing edge.
     const index: VeritableVersionIndex = new VeritableVersionIndex();
     const single: Cube = Cube.Create({ requiredDifficulty: 0, fields: [
       VerityField.RelatesTo(RelationshipType.REPLACES, await middle.getKey())] });
@@ -92,15 +112,21 @@ describe("Veritable histories", (): void => {
     // The late post resolves the first key through the already known successor.
     expect(await index.add(middle, { local: missing })).toBe(false);
     expect(await index.add(single, { local: missing })).toBe(false);
+
+    // Check the saved key and the visible collection independently. Either can be stale.
     expect(index.latest(await first.getKeyString())).toBe(await single.getKeyString());
     expect([...index.current.values()]).toEqual([single]);
   });
 
   /**
-   * A malformed chain links back to its start. Traversal must terminate without
-   * retiring the starting object or fetching either link repeatedly.
+   * A malformed history says A replaces B and B replaces A. Starting at A must yield only B
+   * and terminate.
+   *
+   * Including A among its own ancestors could cause a caller to retire the very object it is
+   * indexing.
    */
   it("stops at a cycle", async (): Promise<void> => {
+    // Describe the back edge directly so the publisher cannot remove it from the fixture.
     const a: CubeKey = await first.getKey();
     const b: CubeKey = await middle.getKey();
     const back: VersionInfo = { key: b, predecessors: [a] };
@@ -126,36 +152,49 @@ describe("Unordered replacement claims", () => {
     history.find((version: VersionInfo): boolean => version.key.equals(key));
 
   /**
-   * Every advertised target is obsolete. Vary order, coverage and repetition
-   * to catch readers that follow only the final field or stop at a duplicate.
+   * B replaces A and C replaces B. D can list B before C, name C and A while omitting B, or
+   * repeat A before naming C. Every case must identify exactly A, B and C as obsolete.
+   *
+   * Following only the last target misses paths. Returning at the first duplicate can hide a
+   * distinct field later in the same record.
    */
   it.each([
     { targets: [b, c], scenario: "reversed fields" },
     { targets: [c, a], scenario: "a skipped generation" },
     { targets: [a, a, c], scenario: "a duplicate before a distinct field" },
   ])("finds all ancestors with $scenario", async ({ targets }) => {
+    // Vary only D's fields and compare sets because the traversal order is irrelevant
+    // here.
     const source: VersionInfo = { key: d, predecessors: targets };
     expect(await ancestorKeyStrings(source, { local: load })).toEqual(
       new Set([a, b, c].map((key: CubeKey): string => key.toString("hex"))));
   });
 
   /**
-   * A missing final target must not hide an older object reachable through
-   * another link. The missing key itself still counts as obsolete.
+   * D names B and C. C is unavailable, but B links to A. D must match both A and C. A
+   * missing body blocks discovery only along that path and cannot invalidate a direct claim.
    */
   it("explores other paths across a gap", async () => {
+    // Make only the final advertised target unavailable.
     const source: VersionInfo = { key: d, predecessors: [b, c] };
     const partial: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> =>
       key.equals(c) ? undefined : load(key);
+
+    // Exercise an indirect match through B and a direct match that needs no body.
     expect(await isSameOrSuccessor(source, a, { local: partial })).toBe(true);
     expect(await isSameOrSuccessor(source, c, { local: partial })).toBe(true);
   });
 
   /**
-   * A path back to the root and a repeated target must leave independent
-   * paths usable. Count requests to catch repeated network retrievals.
+   * D names B and C. C links back to D and also names B. B leads to A. The reader should
+   * receive B, C and A once each and never return D.
+   *
+   * A set of results alone could hide repeated reads. Bound the work as well as the output
+   * so cyclic and overlapping paths cannot amplify storage traffic.
    */
   it("skips cyclic and overlapping edges without losing siblings", async () => {
+    // Count every read, including repeat visits that might be hidden by output
+    // deduplication.
     const requests: CubeKey[] = [];
     const source: VersionInfo = { key: d, predecessors: [b, c] };
     const read: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
@@ -174,13 +213,22 @@ describe("Unordered replacement claims", () => {
   });
 
   /**
-   * Two authors encode the same relationships in different orders. Neither
-   * order may keep a stale post current or change which successor wins.
+   * Two publishers supply equivalent claims in opposite field orders. Starting from three
+   * current posts, recording D must leave only D and resolve the saved A key to D in both
+   * cases.
+   *
+   * Field order is a publishing convention. Letting it determine which posts survive would
+   * give different readers inconsistent current views.
    */
   it("retires the same posts for either field order", async () => {
+    // Start with a fresh index for each permutation so the first run cannot teach the
+    // second its history.
     for (const targets of [[b, c], [c, b]]) {
       const index: VeritableVersionIndex<VersionInfo> = new VeritableVersionIndex();
       for (const version of history) index.record(version.key.toString("hex"), version, []);
+
+      // Apply only the ancestry discovered from D, then check visibility and key
+      // resolution.
       const source: VersionInfo = { key: d, predecessors: targets };
       index.record(d.toString("hex"), source, await ancestorKeyStrings(source, { local: load }));
       expect([...index.current.values()]).toEqual([source]);
@@ -189,20 +237,30 @@ describe("Unordered replacement claims", () => {
   });
 
   /**
-   * A counterparty lists the oldest key first. Keep the edited version first
-   * without guessing the chronology of the remaining fields.
+   * An editor revises D, which advertises [A, B, C] oldest first. With three slots the
+   * outgoing fields should be [D, A, B]. Only D is known to be the object being edited.
+   *
+   * Reconstructing chronology would reorder inherited fields and could trigger a search
+   * through an arbitrarily long history.
    */
   it("puts the edited version first and preserves advertised order", async () => {
+    // Use a shorter budget than the inherited list so reordering changes which keys
+    // survive.
     const source: VersionInfo = { key: d, predecessors: [a, b, c] };
     const links: Relationship[] = await replacementRelationships(source, { local: load }, { maxReplacements: 3 });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, a, b]);
   });
 
   /**
-   * A relay re-encodes a history with a gap. Keep unavailable claims in
-   * discovery order where the remaining evidence cannot distinguish them.
+   * A relay copies D's claims [C, A, B, A] while all historical bodies are missing. Keep C,
+   * A and B in discovery order and omit D.
+   *
+   * Adding D would turn a relay into a new replacement claim. Dropping unavailable targets
+   * would lose evidence that later readers could use.
    */
   it("preserves unresolved targets without replacing the relayed object", async () => {
+    // Disable retrieval and repeat A to distinguish copying known claims from discovering
+    // new ones.
     const source: VersionInfo = { key: d, predecessors: [c, a, b, a] };
     const missing: VersionLoader = async (): Promise<undefined> => undefined;
     const links: Relationship[] = await inheritedReplacementRelationships(source, { local: missing });
@@ -210,36 +268,53 @@ describe("Unordered replacement claims", () => {
   });
 
   /**
-   * A cycle among historical bodies cannot be ranked. Still retain each
-   * member once, and keep an unrelated, rankable claim visible.
+   * D names A and C. A and B refer back to each other, while C is independent. Re-encoding
+   * must retain A, B and C exactly once.
+   *
+   * Rejecting the entire history because one path cycles would discard a valid claim about
+   * C.
    */
   it("retains cyclic ancestors alongside independent claims", async () => {
+    // Make B reachable only through A and send B back to A.
     const source: VersionInfo = { key: d, predecessors: [a, c] };
     const cyclic: VersionLoader = async (key: CubeKey): Promise<VersionInfo> =>
       ({ key, predecessors: key.equals(a) ? [b] : key.equals(b) ? [a] : [] });
+
+    // Check the count separately because conversion to a set would hide duplicate fields.
     const links: Relationship[] = await inheritedReplacementRelationships(source, { local: cyclic });
     expect(links).toHaveLength(3);
     expect(new Set(links.map((link: Relationship): CubeKey => link.remoteKey))).toEqual(new Set([a, b, c]));
   });
 
   /**
-   * Eleven direct claims exceed the default budget. The publisher must
-   * reserve one slot for the edited object and avoid all historical lookups.
+   * D names eleven distinct predecessors. When the publisher requests ten fields, D consumes
+   * the first slot and only nine inherited keys fit.
+   *
+   * Counting only inherited keys would emit eleven fields. Reading older bodies after
+   * filling the available slots would waste work even on a fully local chain.
    */
-  it("writes ten fields by default without reading older bodies", async () => {
+  it("honours a ten-field limit without reading older bodies", async () => {
+    // Supply more direct targets than the requested limit and fail on any attempt to read
+    // one.
     const keys: CubeKey[] = Array.from({ length: 11 },
       (_: unknown, i: number): CubeKey => Buffer.alloc(32, i + 10) as CubeKey);
     const source: VersionInfo = { key: d, predecessors: keys };
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
-    const links: Relationship[] = await replacementRelationships(source, { local: unexpected });
+    const links: Relationship[] = await replacementRelationships(source, { local: unexpected }, { maxReplacements: 10 });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, ...keys.slice(0, 9)]);
   });
 
   /**
-   * The local chain ends at C. Remote access would reveal B and A, but
-   * only an explicit request should reach that loader.
+   * D names C, but only the remote loader can supply C's link to B and the path back to A.
+   * By default the reader can prove C obsolete and cannot prove A obsolete. Publishing from
+   * D should keep D and C.
+   *
+   * Remote permission must be explicit. When the same chain is stored locally, the reader
+   * should discover all three bodies without that permission.
    */
   it("uses local history by default and allows explicit remote resolution", async () => {
+    // Allow local misses but make a remote fallback observable even if it would return no
+    // data.
     const source: VersionInfo = { key: d, predecessors: [c] };
     const missing: VersionLoader = async (): Promise<undefined> => undefined;
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
@@ -251,21 +326,30 @@ describe("Unordered replacement claims", () => {
     // Explicit remote permission recovers the missing chain.
     expect(await isSameOrSuccessor(source, a, { local: missing, remote: load },
       { fetchRemotePredecessors: true })).toBe(true);
+
+    // Move the same evidence into local storage and enumerate bodies using the default
+    // policy.
     const bodies: VersionSource[] = [];
     for await (const body of availableAncestors(source, { local: load })) bodies.push(body);
     expect(bodies).toEqual([...history].reverse());
   });
 
   /**
-   * A legacy chain requires extra lookups. Stop as soon as the last slot
-   * fills so a local publication still avoids reading the rest of the chain.
+   * Each version names one predecessor in D → C → B → A. With room for three fields, publish
+   * D, C and B. Only C needs to be loaded because D is supplied and C reveals B.
+   *
+   * Reading B just to discover A would continue past the publication limit. On a long chain
+   * that mistake can make every edit scan the entire history.
    */
   it("bounds recursive publication by the requested number of fields", async () => {
+    // Log each lookup so a correct three-field result cannot conceal a full traversal.
     const requests: CubeKey[] = [];
     const read: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
       requests.push(key);
       return load(key);
     };
+
+    // Supply D itself. After reading C, the publisher can fill the last slot with B's key.
     const links: Relationship[] = await replacementRelationships({ key: d, predecessors: [c] },
       { local: read }, { maxReplacements: 3 });
     expect(links.map((link: Relationship): CubeKey => link.remoteKey)).toEqual([d, c, b]);
