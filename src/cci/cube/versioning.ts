@@ -1,3 +1,16 @@
+/**
+ * @module cci/cube/versioning
+ *
+ * This module provides helpers to deal with CCI Veritable versioning,
+ * i.e. the ability for one Veritable to declare it replaces another
+ * Veritable by including a REPLACES relationship.
+ *
+ * This is a purely semantic CCI level feature.
+ * It is completely different from the core level feature of mutable Cubes,
+ * i.e. MUCs and PMUCs actually changing their content while retaining
+ * their key.
+ */
+
 import type { VeritumRetrievalInterface } from "../veritum/veritumRetriever";
 import { cciConstants } from "../cciDefinitions";
 import { Buffer } from "buffer";
