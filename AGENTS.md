@@ -180,9 +180,11 @@ end-to-end test scenario in addition to the unit tests you already wrote.
 ### Committing
 #### Commit message style
 Prefix your commit messages with the
-name of the changed component(s). This could be a class name (e.g. "Questionnaire: ..."),
-a class and method name (e.g. "QuestionnaireController.selectStudy(): ...", or even the name of a collection
-of functions and the one you changed (e.g. "ResearcherUtil.fetchUnsolicitedParticipants(): ...").
+name of the changed component(s). This could be a class name (e.g. "Identity: ..."),
+a class and method name (e.g. "Identity.getPosts(): ...", or the name of a collection
+of functions and the one you changed (e.g. "IdentityUtil.verifyAuthorship(): ...").
+
+If a commit only changes tests, make sure this is immediately visible, e.g. "Identity tests: ..."
 
 #### Agent attribution
 Always end each commit message with a `Co-authored-by: Agent name <email>`
