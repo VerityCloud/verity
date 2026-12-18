@@ -152,6 +152,13 @@ name of the changed component(s). This could be a class name (e.g. "Questionnair
 a class and method name (e.g. "QuestionnaireController.selectStudy(): ...", or even the name of a collection
 of functions and the one you changed (e.g. "ResearcherUtil.fetchUnsolicitedParticipants(): ...").
 
+#### Agent attribution
+Always end each commit message with a `Co-authored-by: Agent name <email>`
+trailer, separated from the message body by a blank line. Identify the agent
+that did the work. When available, include the exact model name, version and
+relevant settings (such as reasoning effort) alongside the agent name on
+the same line. Omit details you cannot verify.
+
 #### Separate commits
 Do not mix test code and implementation code in the same commit.
 
