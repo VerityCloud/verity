@@ -47,6 +47,9 @@ Outline which Verity components you plan to use (or, if that happens to be the t
 - Run `npm run typecheck` to check for any syntax errors
 - Run any tests you wrote
 - At the end, always also run the full test suite (`npm test`)
+  - Redirect stdout and stderr to a temporary log and preserve the test command's
+    exit status. Read the summary and any failures first. Inspect relevant parts
+    of the log as needed to diagnose failures or an incomplete run.
 - Run `npm run webpack` to ensure the web application builds successfully.
 
 ### Coding Guidelines
