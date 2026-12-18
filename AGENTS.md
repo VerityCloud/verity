@@ -67,10 +67,42 @@ For example, when appropriate, implementation lines should be grouped into
 semantic paragraphs and the paragraph should start with an introductory comment
 explaining what this paragraph will do.
 
-When writing tests, include an introductory comment block above the test
-explaining what the scenario is, what the expected behaviour being verified is,
-and if appropriate which hazard the test will prove to have been prevented.
-Think of this introductory comment block of something like a JSDoc for the test.
+#### Documenting tests
+Write a JSDoc block immediately above each test. A reader should understand
+the behaviour under test without tracing the implementation or reading a
+discussion elsewhere.
+
+- Describe the scenario concretely. Identify the actors, what each knows or
+  stores, and the event or ordering that matters. For parameterised tests,
+  explain what varies and why the expected outcome changes or stays the same.
+- State the observable result precisely. Include important negative guarantees
+  such as no network request or no transient display of an obsolete form.
+- Explain the hazard. Describe how a plausible regression would affect a user,
+  the stored data or the work performed. Avoid repeating the test name.
+- Group the implementation into short paragraphs. Start each non-obvious step
+  with an inline comment explaining its purpose and how it establishes the
+  result. Explain why a fixture, timing barrier or independent observation is
+  needed. Avoid narrating obvious syntax or referring to the coding session.
+
+For example, a test of local replacement discovery could start like this.
+
+```ts
+/**
+ * V3 names only V2. The reader has V2 locally, but V1 has been evicted.
+ * Reading V2 should reveal V1's key without requesting either object from peers.
+ *
+ * Stopping at direct claims would leave V1 visible. Fetching V1 would generate
+ * network traffic for content already known to be obsolete.
+ */
+```
+
+Inside that test, explain why the network scheduler is observed. A failed
+network request can produce the same result as a local miss. Checking the
+returned keys alone cannot distinguish the two.
+
+When testing a configurable boundary, set it explicitly in the fixture.
+For example, pass `{ maxReplacements: 10 }` when asserting ten fields.
+Reserve reliance on a default for tests specifically checking that default.
 
 ### Testing
 
@@ -140,10 +172,10 @@ end-to-end test scenario in addition to the unit tests you already wrote.
 - When preparing data structures for testing, avoid using prod methods to assemble
   them as their behaviour may change over time. Verity applications run on the principle
   of providing useful data while not assuming their counterparty always does.
-  For example, when we replace a Veritum using a REPLACED relationsship we usually
-  include REPLACED relationsships referring to all previous versions (usually up to a limit of 10);
-  but on the other hand, we must always correctly interpret replacement chains even if
-  the author only ever refers to the directly preceding version.
+  For example, we recommend publishing REPLACES relationships for earlier
+  versions up to the configured limit, with the immediate predecessor first.
+  A single reference to the immediate predecessor is also supported. Readers
+  must handle both formats and must not infer chronology from field order.
 
 ### Committing
 #### Commit message style
