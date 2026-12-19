@@ -33,6 +33,8 @@ export interface VeritumRetrievalInterface<OptionsType = CubeRequestOptions> ext
 export interface LocalRetrievalOptions {
   /** Never schedule a request for the root or any continuation Cube. */
   localOnly?: boolean;
+  /** Recombine locally available continuation Cubes even if the chain is incomplete. */
+  allowPartial?: boolean;
 }
 
 export interface GetVeritumOptions extends CubeRequestOptions, ResolveRelsOptions, LocalRetrievalOptions {
@@ -137,8 +139,8 @@ export class VeritumRetriever
   }
 
   /**
-   * Read continuations in wire order without the network scheduler. An incomplete
-   * chain cannot be used as evidence about a historical publication.
+   * Read locally available continuation Cubes in wire order without the network
+   * scheduler. Partial mode skips missing links but retains the chunks already found.
    */
   private async localChunks(key: CubeKey | string, options: GetVeritumOptions): Promise<Cube[]> {
     const pending: (CubeKey | string)[] = [key];
@@ -146,10 +148,16 @@ export class VeritumRetriever
     const chunks: Cube[] = [];
     for (const next of pending) {
       const id: string = keyVariants(next).keyString;
-      if (seen.has(id)) return [];
+      if (seen.has(id)) {
+        if (options.allowPartial) continue;
+        return [];
+      }
       seen.add(id);
       const chunk: Cube | undefined = await this.cubeStore.getCube<Cube>(next, options);
-      if (!chunk) return [];
+      if (!chunk) {
+        if (options.allowPartial) continue;
+        return [];
+      }
       chunks.push(chunk);
       for (const link of chunk.getRelationships(RelationshipType.CONTINUED_IN)) pending.push(link.remoteKey);
     }

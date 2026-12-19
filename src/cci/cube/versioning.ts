@@ -17,7 +17,6 @@ import { Buffer } from "buffer";
 import type { CubeKey } from "../../core/cube/coreCube.definitions";
 import { keyVariants } from "../../core/cube/keyUtil";
 import type { Veritable } from "./veritable.definition";
-import type { Cube } from "./cube";
 import { Relationship, RelationshipType } from "./relationship";
 
 /** Minimal key and predecessor metadata for consumers that do not retain the source Veritable. */
@@ -33,7 +32,7 @@ export type VersionLoader<T extends VersionSource = VersionSource> = (key: CubeK
 export interface VersionAccess<T extends VersionSource = VersionSource> {
   /** Read the locally available version value used by the caller. */
   local: VersionLoader<T>;
-  /** Read relationship metadata from a locally available Veritable fragment. */
+  /** Inspect locally available Veritum fragments for relationship metadata. */
   inspectLocal?: (key: CubeKey) => Promise<VersionSource | undefined>;
   /** Optional network-capable loader for explicit remote retrieval. */
   remote?: VersionLoader<T>;
@@ -43,9 +42,10 @@ export interface VersionAccess<T extends VersionSource = VersionSource> {
 export function versionAccess(retriever: VeritumRetrievalInterface): VersionAccess<Veritable> {
   return {
     local: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key, { localOnly: true }),
-    // REPLACES is commonly published in the first Cube so readers can process it
-    // before downloading continuations, or without ever downloading them.
-    inspectLocal: (key: CubeKey): Promise<Cube> => retriever.getCube<Cube>(key, { localOnly: true }),
+    // REPLACES may appear in any Cube. Inspect every locally available continuation
+    // so incomplete downloads do not hide relationships already received.
+    inspectLocal: (key: CubeKey): Promise<Veritable> =>
+      retriever.getVeritum(key, { localOnly: true, allowPartial: true }),
     remote: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key),
   };
 }
