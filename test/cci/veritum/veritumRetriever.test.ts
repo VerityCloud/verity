@@ -110,6 +110,51 @@ describe('VeritumRetriever', () => {
     }
   });
 
+  /**
+   * A Veritum's first two Cubes are local, its third Cube contains a REPLACES field,
+   * and the fourth Cube is absent. The local version inspection must follow each
+   * available CONTINUED_IN link and include the relationship from Cube three.
+   *
+   * Treating the first Cube as the whole available record misses legal metadata later
+   * in the continuation chain; requiring every Cube discards metadata already received.
+   */
+  it('processes replacement relationships from every locally available continuation Cube', async (): Promise<void> => {
+    // Build a three-Cube prefix whose final continuation is deliberately unavailable.
+    const older: CubeKey = Buffer.alloc(32, 7) as CubeKey;
+    const missingContinuation: CubeKey = Buffer.alloc(32, 6) as CubeKey;
+    const third: Cube = Cube.Create({ fields: [
+      VerityField.RelatesTo(RelationshipType.REPLACES, older),
+      VerityField.RelatesTo(RelationshipType.CONTINUED_IN, missingContinuation),
+    ] });
+    const thirdKey: CubeKey = await third.getKey();
+    const second: Cube = Cube.Create({ fields: [
+      VerityField.RelatesTo(RelationshipType.CONTINUED_IN, thirdKey),
+    ] });
+    const secondKey: CubeKey = await second.getKey();
+    const first: Cube = Cube.Create({ fields: [
+      VerityField.RelatesTo(RelationshipType.CONTINUED_IN, secondKey),
+    ] });
+    const firstKey: CubeKey = await first.getKey();
+    const source: VersionInfo = { key: Buffer.alloc(32, 5) as CubeKey, predecessors: [firstKey] };
+
+    // Store all received Cubes and observe the scheduler to prove that inspection stays local.
+    await cubeStore.addCube(first);
+    await cubeStore.addCube(second);
+    await cubeStore.addCube(third);
+    const requests: import('vitest').MockInstance<typeof scheduler.requestCube> = vi.spyOn(scheduler, 'requestCube');
+
+    // Strict local loading still requires a complete chain; version metadata explicitly
+    // opts into recombining the available prefix and then traverses its relationship.
+    try {
+      expect(await retriever.getVeritum(firstKey, { localOnly: true })).toBeUndefined();
+      expect(await ancestorKeyStrings(source, versionAccess(retriever)))
+        .toEqual(new Set([firstKey.toString('hex'), older.toString('hex')]));
+      expect(requests).not.toHaveBeenCalled();
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
   describe('getCube()', () => {
     let cubeA: Cube, cubeB: Cube, cubeC: Cube;
 
