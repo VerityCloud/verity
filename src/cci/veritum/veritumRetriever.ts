@@ -22,6 +22,7 @@ import { MetadataEnhancedRetrieval, resolveRels, ResolveRelsOptions, resolveRels
 
 export interface VeritumRetrievalInterface<OptionsType = CubeRequestOptions> extends CubeRetrievalInterface<OptionsType> {
   getVeritum(key: CubeKey|string, options?: OptionsType & LocalRetrievalOptions): Promise<Veritum>;
+  getCube<cubeClass extends CoreCube = Cube>(key: CubeKey | string, options?: OptionsType & LocalRetrievalOptions): Promise<cubeClass>;
 
   // HACKHACK: subscribeNotifications() should actually be mandated by
   //   CubeRetrievalInterface, but CubeStore does not yet implement it
@@ -102,7 +103,9 @@ export class VeritumRetriever
 
     // Fire retrieval
     const cubePromise: Promise<cubeClass> =
-      this.cubeRetriever.getCube(key, options as GetCubeOptionsT);
+      options.localOnly
+        ? this.cubeStore.getCube<cubeClass>(key, options)
+        : this.cubeRetriever.getCube(key, options as GetCubeOptionsT);
 
     // Shall we enhance the result with metadata?
     if (!options.metadata) return cubePromise;  // nope, we're good
