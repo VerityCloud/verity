@@ -147,7 +147,11 @@ describe('VeritumRetriever', () => {
     // opts into recombining the available prefix and then traverses its relationship.
     try {
       expect(await retriever.getVeritum(firstKey, { localOnly: true })).toBeUndefined();
-      expect(await ancestorKeyStrings(source, versionAccess(retriever)))
+      const access = versionAccess(retriever);
+      // The public traversal callback exposes only its minimal claims projection;
+      // it does not leak the partial Veritum or its incomplete field set to callers.
+      expect(await access.loadLocalMetadata?.(firstKey)).toEqual({ key: firstKey, predecessors: [older] });
+      expect(await ancestorKeyStrings(source, access))
         .toEqual(new Set([firstKey.toString('hex'), older.toString('hex')]));
       expect(requests).not.toHaveBeenCalled();
     } finally {
