@@ -65,15 +65,16 @@ describe('VeritumRetriever', () => {
   });
 
   /**
-   * The current post names a historical Veritum split across several Cubes. Its key is
-   * obsolete even when no chunks are stored. Its own claim about an older post becomes
-   * usable only once every chunk is local.
+   * A historical Veritum puts its REPLACES field in its first Cube, followed by a
+   * large payload that requires continuation Cubes. The advertised claim is valid
+   * metadata even while those continuations are unavailable, so ancestry traversal
+   * must process it from the stored root Cube.
    *
-   * Checking just the root could expose partial data or trigger a peer request for a
-   * continuation. Neither a missing root nor a missing continuation should reach the
-   * scheduler.
+   * This prevents a client that downloads only leading Cubes from treating an
+   * intermediate version and its predecessor as unrelated, and ensures local
+   * ancestry checks do not trigger requests for the remaining content.
    */
-  it('resolves replacement chains exclusively from complete local Verita', async () => {
+  it('processes replacement relationships from an incomplete locally stored Veritum', async () => {
     // Force a real split with an oversized payload and put the older claim before it.
     const older: CubeKey = Buffer.alloc(32, 8) as CubeKey;
     const previous: Veritum = new Veritum({ ...testCciOptions, family: cciFamily, fields: [
@@ -90,12 +91,16 @@ describe('VeritumRetriever', () => {
       const direct: Set<string> = new Set([key.toString('hex')]);
       expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
 
-      // Store just the root. The visible claim in that fragment must not count as a
-      // complete record.
+      // The root Cube contains the REPLACES field. Its continuation is absent, but
+      // that does not make the already retrieved relationship unusable.
       await cubeStore.addCube(chunks[0]);
-      expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
+      const localRoot: Cube = await retriever.getCube<Cube>(key, { localOnly: true });
+      expect(localRoot.getRelationships(RelationshipType.REPLACES).map((rel) => rel.remoteKey))
+        .toEqual([older]);
+      expect(await ancestorKeyStrings(source, versionAccess(retriever)))
+        .toEqual(new Set([key.toString('hex'), older.toString('hex')]));
 
-      // Complete the same record locally and retry without changing the source.
+      // Storing the remaining content does not change the already discovered ancestry.
       for (const chunk of chunks.slice(1)) await cubeStore.addCube(chunk);
       expect(await ancestorKeyStrings(source, versionAccess(retriever)))
         .toEqual(new Set([key.toString('hex'), older.toString('hex')]));

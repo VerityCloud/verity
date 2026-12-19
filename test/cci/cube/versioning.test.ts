@@ -335,6 +335,34 @@ describe("Unordered replacement claims", () => {
   });
 
   /**
+   * D points to C, whose full Veritum is unavailable, but C's first Cube is local and
+   * already declares B. Traversal should report only complete models to the caller while
+   * still using C's partial relationship metadata to continue to B and A.
+   *
+   * Without a separate metadata inspection path, an editor would silently truncate history
+   * whenever an intermediate version had missing continuation Cubes.
+   */
+  it("follows replacement links from a locally stored first Cube when the full model is missing", async () => {
+    // Model a local store where C cannot be reconstructed, but its leading Cube can still
+    // provide the REPLACES relationship needed to continue the search.
+    const source: VersionInfo = { key: d, predecessors: [c] };
+    const access: VersionAccess<VersionInfo> = {
+      local: async (key: CubeKey): Promise<VersionInfo | undefined> => {
+        if (key.equals(c)) return undefined;
+        return await load(key) as VersionInfo | undefined;
+      },
+      inspectLocal: async (key: CubeKey): Promise<VersionSource | undefined> => key.equals(c)
+        ? { key: c, predecessors: [b] }
+        : undefined,
+    };
+
+    // C is not yielded as a complete model, while B and A remain available through it.
+    const bodies: VersionInfo[] = [];
+    for await (const body of availableAncestors(source, access)) bodies.push(body);
+    expect(bodies.map((body: VersionInfo): CubeKey => body.key)).toEqual([b, a]);
+  });
+
+  /**
    * Each version names one predecessor in D → C → B → A. With room for three fields, publish
    * D, C and B. Only C needs to be loaded because D is supplied and C reveals B.
    *
