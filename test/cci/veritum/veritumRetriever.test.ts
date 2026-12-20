@@ -65,15 +65,16 @@ describe('VeritumRetriever', () => {
   });
 
   /**
-   * The current post names a historical Veritum split across several Cubes. Its key is
-   * obsolete even when no chunks are stored. Its own claim about an older post becomes
-   * usable only once every chunk is local.
+   * A historical Veritum puts its REPLACES field in its first Cube, followed by a
+   * large payload that requires continuation Cubes. The advertised claim is valid
+   * metadata even while those continuations are unavailable, so ancestry traversal
+   * must process it from the stored root Cube.
    *
-   * Checking just the root could expose partial data or trigger a peer request for a
-   * continuation. Neither a missing root nor a missing continuation should reach the
-   * scheduler.
+   * This prevents a client that downloads only leading Cubes from treating an
+   * intermediate version and its predecessor as unrelated, and ensures local
+   * ancestry checks do not trigger requests for the remaining content.
    */
-  it('resolves replacement chains exclusively from complete local Verita', async () => {
+  it('processes replacement relationships from an incomplete locally stored Veritum', async () => {
     // Force a real split with an oversized payload and put the older claim before it.
     const older: CubeKey = Buffer.alloc(32, 8) as CubeKey;
     const previous: Veritum = new Veritum({ ...testCciOptions, family: cciFamily, fields: [
@@ -90,15 +91,68 @@ describe('VeritumRetriever', () => {
       const direct: Set<string> = new Set([key.toString('hex')]);
       expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
 
-      // Store just the root. The visible claim in that fragment must not count as a
-      // complete record.
+      // The root Cube contains the REPLACES field. Its continuation is absent, but
+      // that does not make the already retrieved relationship unusable.
       await cubeStore.addCube(chunks[0]);
-      expect(await ancestorKeyStrings(source, versionAccess(retriever))).toEqual(direct);
+      const localRoot: Cube = await retriever.getCube<Cube>(key, { localOnly: true });
+      expect(localRoot.getRelationships(RelationshipType.REPLACES).map((rel) => rel.remoteKey))
+        .toEqual([older]);
+      expect(await ancestorKeyStrings(source, versionAccess(retriever)))
+        .toEqual(new Set([key.toString('hex'), older.toString('hex')]));
 
-      // Complete the same record locally and retry without changing the source.
+      // Storing the remaining content does not change the already discovered ancestry.
       for (const chunk of chunks.slice(1)) await cubeStore.addCube(chunk);
       expect(await ancestorKeyStrings(source, versionAccess(retriever)))
         .toEqual(new Set([key.toString('hex'), older.toString('hex')]));
+      expect(requests).not.toHaveBeenCalled();
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
+  /**
+   * A Veritum's first two Cubes are local, its third Cube contains a REPLACES field,
+   * and the fourth Cube is absent. The local version inspection must follow each
+   * available CONTINUED_IN link and include the relationship from Cube three.
+   *
+   * Treating the first Cube as the whole available record misses legal metadata later
+   * in the continuation chain; requiring every Cube discards metadata already received.
+   */
+  it('processes replacement relationships from every locally available continuation Cube', async (): Promise<void> => {
+    // Build a three-Cube prefix whose final continuation is deliberately unavailable.
+    const older: CubeKey = Buffer.alloc(32, 7) as CubeKey;
+    const missingContinuation: CubeKey = Buffer.alloc(32, 6) as CubeKey;
+    const third: Cube = Cube.Create({ fields: [
+      VerityField.RelatesTo(RelationshipType.REPLACES, older),
+      VerityField.RelatesTo(RelationshipType.CONTINUED_IN, missingContinuation),
+    ] });
+    const thirdKey: CubeKey = await third.getKey();
+    const second: Cube = Cube.Create({ fields: [
+      VerityField.RelatesTo(RelationshipType.CONTINUED_IN, thirdKey),
+    ] });
+    const secondKey: CubeKey = await second.getKey();
+    const first: Cube = Cube.Create({ fields: [
+      VerityField.RelatesTo(RelationshipType.CONTINUED_IN, secondKey),
+    ] });
+    const firstKey: CubeKey = await first.getKey();
+    const source: VersionInfo = { key: Buffer.alloc(32, 5) as CubeKey, predecessors: [firstKey] };
+
+    // Store all received Cubes and observe the scheduler to prove that inspection stays local.
+    await cubeStore.addCube(first);
+    await cubeStore.addCube(second);
+    await cubeStore.addCube(third);
+    const requests: import('vitest').MockInstance<typeof scheduler.requestCube> = vi.spyOn(scheduler, 'requestCube');
+
+    // Strict local loading still requires a complete chain; version metadata explicitly
+    // opts into recombining the available prefix and then traverses its relationship.
+    try {
+      expect(await retriever.getVeritum(firstKey, { localOnly: true })).toBeUndefined();
+      const access = versionAccess(retriever);
+      // The public traversal callback exposes only its minimal claims projection;
+      // it does not leak the partial Veritum or its incomplete field set to callers.
+      expect(await access.loadLocalMetadata?.(firstKey)).toEqual({ key: firstKey, predecessors: [older] });
+      expect(await ancestorKeyStrings(source, access))
+        .toEqual(new Set([firstKey.toString('hex'), older.toString('hex')]));
       expect(requests).not.toHaveBeenCalled();
     } finally {
       requests.mockRestore();

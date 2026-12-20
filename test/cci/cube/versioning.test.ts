@@ -7,6 +7,10 @@ import { Relationship, RelationshipType } from "../../../src/cci/cube/relationsh
 import { inheritedReplacementRelationships, availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
   VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionAccess, type VersionSource } from "../../../src/cci/cube/versioning";
 
+interface NamedVersion extends VersionInfo {
+  readonly title: string;
+}
+
 describe("Veritable histories", (): void => {
   let first: Cube, middle: Cube, last: Cube;
   const missing: VersionLoader = async (): Promise<undefined> => undefined;
@@ -332,6 +336,47 @@ describe("Unordered replacement claims", () => {
     const bodies: VersionSource[] = [];
     for await (const body of availableAncestors(source, { local: load })) bodies.push(body);
     expect(bodies).toEqual([...history].reverse());
+  });
+
+  /**
+   * D points to C, whose full Veritum is unavailable, but C's first Cube is local and
+   * already declares B. Traversal should report only caller-facing VersionInfo values
+   * while using a claims-only VersionInfo projection to continue to B and A.
+   *
+   * Without a separate metadata inspection path, an editor would silently truncate history
+   * whenever an intermediate version had missing continuation Cubes. The caller must
+   * receive its richer NamedVersion values from `local`; the smaller metadata projection
+   * is only a traversal input and must never be yielded as a historical body.
+   */
+  it("follows replacement links from a locally stored first Cube when the full Veritum is missing", async () => {
+    // Represent local storage where C's complete Veritum cannot be reconstructed, but its
+    // leading Cube still provides the REPLACES relationship needed to continue the search.
+    const source: VersionInfo = { key: d, predecessors: [c] };
+    // Keep application-only titles on the locally loadable versions. The inspection
+    // callback below deliberately cannot provide them, proving it serves a different
+    // purpose and type from the values returned by availableAncestors().
+    const storedVersions: NamedVersion[] = [
+      { key: b, predecessors: [a], title: "Version B" },
+      { key: a, predecessors: [], title: "Version A" },
+    ];
+    const access: VersionAccess<NamedVersion> = {
+      local: async (key: CubeKey): Promise<NamedVersion | undefined> => {
+        if (key.equals(c)) return undefined;
+        return storedVersions.find((version: NamedVersion): boolean => version.key.equals(key));
+      },
+      loadLocalMetadata: async (key: CubeKey): Promise<VersionInfo | undefined> => key.equals(c)
+        ? { key: c, predecessors: [b] }
+        : undefined,
+    };
+
+    // C's minimal metadata reveals B, but only the caller-facing NamedVersion records
+    // for B and A are yielded, retaining fields the editor needs to display history.
+    const bodies: NamedVersion[] = [];
+    for await (const body of availableAncestors(source, access)) bodies.push(body);
+    expect(bodies).toEqual([
+      { key: b, predecessors: [a], title: "Version B" },
+      { key: a, predecessors: [], title: "Version A" },
+    ]);
   });
 
   /**

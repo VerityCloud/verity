@@ -19,7 +19,11 @@ import { keyVariants } from "../../core/cube/keyUtil";
 import type { Veritable } from "./veritable.definition";
 import { Relationship, RelationshipType } from "./relationship";
 
-/** A projection for application models that do not retain their source Veritable. */
+/**
+ * The claims needed to walk version ancestry when a consumer does not retain the
+ * source Veritable. This projection deliberately carries neither its fields nor
+ * its application-specific model; traversal only needs the key and direct claims.
+ */
 export interface VersionInfo {
   readonly key: CubeKey;
   readonly predecessors: readonly CubeKey[];
@@ -28,25 +32,54 @@ export interface VersionInfo {
 export type VersionSource = Veritable | VersionInfo;
 export type VersionLoader<T extends VersionSource = VersionSource> = (key: CubeKey) => Promise<T | undefined>;
 
-/** Separate local access from retrieval that may contact peers. */
+/**
+ * Separate caller-facing version values from the metadata used to traverse ancestry.
+ * A caller may need a complete application-specific value such as a Questionnaire,
+ * while locally available Veritum fragments may be enough to continue following
+ * REPLACES claims when that value cannot yet be reconstructed.
+ */
 export interface VersionAccess<T extends VersionSource = VersionSource> {
-  /** Read only locally available bodies. */
+  /**
+   * Load a version value from local storage. `availableAncestors()` yields these
+   * values to its caller, so application adapters can keep returning their own
+   * complete model type here.
+   */
   local: VersionLoader<T>;
-  /** Optional network-capable loader for explicit remote retrieval. */
+  /**
+   * Load only the key and REPLACES targets observable in the locally available
+   * Veritum fragments. This result is used only to discover more ancestors; it is
+   * never yielded in place of `T`. Keeping it as `VersionInfo` lets a partial
+   * Veritum contribute claims without pretending it is a complete application model.
+   */
+  loadLocalMetadata?: VersionLoader<VersionInfo>;
+  /**
+   * Optional network-capable loader for explicit remote retrieval. Like `local`,
+   * it returns the caller-facing type and is used only when remote access is opted in.
+   */
   remote?: VersionLoader<T>;
 }
 
-/** Adapt a Cockpit or VeritumRetriever while preserving its decryption context. */
+/** Adapt a Cockpit or VeritumRetriever while preserving its retrieval context. */
 export function versionAccess(retriever: VeritumRetrievalInterface): VersionAccess<Veritable> {
   return {
     local: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key, { localOnly: true }),
+    // REPLACES may appear in any Cube. Recombine every locally available continuation,
+    // then keep only the key and claims needed for traversal. Missing continuations do
+    // not hide relationships already received, and the partial Veritum is not exposed as
+    // a caller-facing historical value.
+    loadLocalMetadata: async (key: CubeKey): Promise<VersionInfo | undefined> => {
+      const partial: Veritable = await retriever.getVeritum(key, { localOnly: true, allowPartial: true });
+      return partial ? { key, predecessors: predecessorKeys(partial) } : undefined;
+    },
     remote: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key),
   };
 }
 
 /** Choose the local path unless the application explicitly authorises peer requests. */
-function loader<T extends VersionSource>(access: VersionAccess<T>, options: VersionOptions): VersionLoader<T> {
-  return options.fetchRemotePredecessors && access.remote ? access.remote : access.local;
+function loader<T extends VersionSource>(access: VersionAccess<T>, options: VersionOptions): VersionLoader {
+  return options.fetchRemotePredecessors && access.remote
+    ? access.remote
+    : access.loadLocalMetadata ?? access.local;
 }
 type VersionReference = VersionSource | CubeKey | string;
 
@@ -133,18 +166,27 @@ export async function inheritedReplacementRelationships(
 export async function* availableAncestors<T extends VersionSource>(
   value: VersionSource, access: VersionAccess<T>, options: VersionOptions = {},
 ): AsyncGenerator<T> {
-  // Recursive discovery revisits a yielded key to examine its links. Reuse
-  // the body until then, including an unavailable result, without a second fetch.
+  // Recursive discovery revisits a yielded key to examine its links. Reuse the
+  // complete model already fetched for the caller, or inspect its first Cube if
+  // that model could not be reconstructed from the available continuations.
   const pending: Map<string, T | undefined> = new Map();
-  const consume: VersionLoader = async (key: CubeKey): Promise<T | undefined> => {
+  const consume = async (key: CubeKey): Promise<VersionSource | undefined> => {
     const id: string = keyVariants(key).keyString;
-    const body: T | undefined = pending.get(id);
-    pending.delete(id);
-    return body;
+    if (pending.has(id)) {
+      const body: T | undefined = pending.get(id);
+      pending.delete(id);
+      if (body) return body;
+    }
+    return access.loadLocalMetadata?.(key);
   };
-  for await (const key of ancestorKeys(value, { local: consume }, options)) {
-    const body: T | undefined = await loader(access, options)(key);
-    if (options.followReplacements !== false) pending.set(keyVariants(key).keyString, body);
+  const discoveryAccess: VersionAccess = { local: consume, remote: consume };
+  const bodyLoader: VersionLoader<T> = options.fetchRemotePredecessors && access.remote
+    ? access.remote
+    : access.local;
+  for await (const key of ancestorKeys(value, discoveryAccess, options)) {
+    const id: string = keyVariants(key).keyString;
+    const body: T | undefined = await bodyLoader(key);
+    pending.set(id, body);
     if (body) yield body;
   }
 }
