@@ -348,9 +348,9 @@ describe("Unordered replacement claims", () => {
    * receive its richer NamedVersion values from `local`; the smaller metadata projection
    * is only a traversal input and must never be yielded as a historical body.
    */
-  it("follows replacement links from a locally stored first Cube when the full model is missing", async () => {
-    // Model a local store where C cannot be reconstructed, but its leading Cube can still
-    // provide the REPLACES relationship needed to continue the search.
+  it("follows replacement links from a locally stored first Cube when the full Veritum is missing", async () => {
+    // Represent local storage where C's complete Veritum cannot be reconstructed, but its
+    // leading Cube still provides the REPLACES relationship needed to continue the search.
     const source: VersionInfo = { key: d, predecessors: [c] };
     // Keep application-only titles on the locally loadable versions. The inspection
     // callback below deliberately cannot provide them, proving it serves a different
