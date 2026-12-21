@@ -5,8 +5,13 @@ import type { CubeKey } from "../../../src/core/cube/coreCube.definitions";
 import { Cube } from "../../../src/cci/cube/cube";
 import { VerityField } from "../../../src/cci/cube/verityField";
 import { Relationship, RelationshipType } from "../../../src/cci/cube/relationship";
-import { inheritedReplacementRelationships, availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
-  VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionAccess, type VersionSource } from "../../../src/cci/cube/versioning";
+import {
+  ancestorKeys, directlyReferencedAncestorKeys, inheritedReplacementRelationships,
+  availableAncestors, ancestorKeyStrings, isSameOrSuccessor,
+  replacementRelationships, VeritableVersionIndex, type TraversalOptions,
+  type VersionInfo, type VersionLoader, type VersionAccess,
+  type VersionSource,
+} from "../../../src/cci/cube/versioning";
 
 /** A local store without historical bodies. */
 const missing: VersionLoader = async (): Promise<undefined> => undefined;
@@ -181,6 +186,45 @@ describe("Unordered replacement claims", () => {
   /** Resolve the single-link history by key, independent of object identity. */
   const load: VersionLoader = async (key: CubeKey): Promise<VersionInfo | undefined> =>
     history.find((version: VersionInfo): boolean => version.key.equals(key));
+
+  /**
+   * D names C twice and also names A. Only C reveals B. Reading the raw
+   * fields must preserve both C links, while the public generator should
+   * yield C and A once each before doing any work to discover B.
+   */
+  it("distinguishes direct references from lazy recursive ancestor keys", async (): Promise<void> => {
+    const source: VersionInfo = { key: d, predecessors: [c, c, a] };
+    const local: ReturnType<typeof vi.fn<VersionLoader>> = vi.fn(load);
+    expect(directlyReferencedAncestorKeys(source)).toEqual([c, c, a]);
+
+    // A caller can stop after either direct target without reading a body.
+    const keys: AsyncGenerator<CubeKey> = ancestorKeys(source, { local });
+    expect((await keys.next()).value).toEqual(c);
+    expect((await keys.next()).value).toEqual(a);
+    expect(local).not.toHaveBeenCalled();
+
+    // Default traversal expands C lazily and skips A when rediscovered via B.
+    expect((await keys.next()).value).toEqual(b);
+    expect(local).toHaveBeenCalledExactlyOnceWith(c);
+    expect((await keys.next()).done).toBe(true);
+  });
+
+  /**
+   * Even with remote access permitted, direct-only traversal must finish
+   * without loading C. Both public representations should omit indirect B.
+   */
+  it("limits both key APIs to advertised targets when following is disabled", async (): Promise<void> => {
+    const source: VersionInfo = { key: d, predecessors: [c, c] };
+    const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
+    const access: VersionAccess = { local: unexpected, remote: unexpected };
+    const options: TraversalOptions = { followReplacements: false, fetchRemotePredecessors: true };
+
+    // Exhaust both APIs to catch lookups scheduled after the first yield.
+    const keys: CubeKey[] = [];
+    for await (const key of ancestorKeys(source, access, options)) keys.push(key);
+    expect(keys).toEqual([c]);
+    expect(await ancestorKeyStrings(source, access, options)).toEqual(new Set([c.toString("hex")]));
+  });
 
   /**
    * D names twelve predecessors. A reader asks for one result at a time.
