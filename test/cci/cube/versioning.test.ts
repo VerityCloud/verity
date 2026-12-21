@@ -1,11 +1,20 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { DeferredPromise } from "../../../src/core/helpers/promises";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import sodium from "libsodium-wrappers-sumo";
 import type { CubeKey } from "../../../src/core/cube/coreCube.definitions";
 import { Cube } from "../../../src/cci/cube/cube";
 import { VerityField } from "../../../src/cci/cube/verityField";
 import { Relationship, RelationshipType } from "../../../src/cci/cube/relationship";
-import { inheritedReplacementRelationships, availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
-  VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionAccess, type VersionSource } from "../../../src/cci/cube/versioning";
+import {
+  ancestorKeys, directlyReferencedAncestorKeys, inheritedReplacementRelationships,
+  availableAncestors, ancestorKeyStrings, isSameOrSuccessor,
+  replacementRelationships, VeritableVersionIndex, type VersionTraversalOptions,
+  type VersionInfo, type VersionLoader, type VersionAccess,
+  type VersionSource,
+} from "../../../src/cci/cube/versioning";
+
+/** A local store without historical bodies. */
+const missing: VersionLoader = async (): Promise<undefined> => undefined;
 
 interface NamedVersion extends VersionInfo {
   readonly title: string;
@@ -13,7 +22,6 @@ interface NamedVersion extends VersionInfo {
 
 describe("Veritable histories", (): void => {
   let first: Cube, middle: Cube, last: Cube;
-  const missing: VersionLoader = async (): Promise<undefined> => undefined;
 
   beforeAll(async (): Promise<void> => {
     await sodium.ready;
@@ -45,6 +53,30 @@ describe("Veritable histories", (): void => {
     const links: Relationship[] = await replacementRelationships(last, { local: unexpected }, { maxReplacements: 2, followReplacements: true });
     expect(links.map((rel: Relationship): string => rel.remoteKeyString))
       .toEqual([await last.getKeyString(), await middle.getKeyString()]);
+  });
+
+  /**
+   * An adapter method may depend on its own store. Both key-based comparisons
+   * and publication must preserve the receiver when resolving a bare key.
+   */
+  it("keeps the adapter as the receiver for claim lookups", async (): Promise<void> => {
+    const access: VersionAccess<Cube> & { stored: Cube } = {
+      stored: middle,
+      async local(): Promise<Cube> { return this.stored; },
+      async remote(): Promise<Cube> { return this.stored; },
+      async loadLocalMetadata(): Promise<VersionInfo> {
+        return { key: await this.stored.getKey(), predecessors: [await first.getKey()] };
+      },
+    };
+
+    // Exercise local metadata, explicit remote access and the local body fallback.
+    const key: CubeKey = await middle.getKey();
+    expect(await isSameOrSuccessor(key, first, access)).toBe(true);
+    expect(await isSameOrSuccessor(key, first, access, { fetchRemotePredecessors: true })).toBe(true);
+    delete access.loadLocalMetadata;
+    const links: Relationship[] = await replacementRelationships(key, access, { maxReplacements: 2 });
+    expect(links.map((link: Relationship): string => link.remoteKeyString))
+      .toEqual([await middle.getKeyString(), await first.getKeyString()]);
   });
 
   /**
@@ -154,6 +186,335 @@ describe("Unordered replacement claims", () => {
   /** Resolve the single-link history by key, independent of object identity. */
   const load: VersionLoader = async (key: CubeKey): Promise<VersionInfo | undefined> =>
     history.find((version: VersionInfo): boolean => version.key.equals(key));
+
+  /**
+   * D names C twice and also names A. Only C reveals B. Reading the raw
+   * fields must preserve both C links, while the public generator should
+   * yield C and A once each before doing any work to discover B.
+   */
+  it("distinguishes direct references from lazy recursive ancestor keys", async (): Promise<void> => {
+    const source: VersionInfo = { key: d, predecessors: [c, c, a] };
+    const local: ReturnType<typeof vi.fn<VersionLoader>> = vi.fn(load);
+    expect(directlyReferencedAncestorKeys(source)).toEqual([c, c, a]);
+
+    // A caller can stop after either direct target without reading a body.
+    const keys: AsyncGenerator<CubeKey> = ancestorKeys(source, { local });
+    expect((await keys.next()).value).toEqual(c);
+    expect((await keys.next()).value).toEqual(a);
+    expect(local).not.toHaveBeenCalled();
+
+    // Default traversal expands C lazily and skips A when rediscovered via B.
+    expect((await keys.next()).value).toEqual(b);
+    expect(local).toHaveBeenCalledExactlyOnceWith(c);
+    expect((await keys.next()).done).toBe(true);
+  });
+
+  /**
+   * Even with remote access permitted, direct-only traversal must finish
+   * without loading C. Both public representations should omit indirect B.
+   */
+  it("limits both key APIs to advertised targets when following is disabled", async (): Promise<void> => {
+    const source: VersionInfo = { key: d, predecessors: [c, c] };
+    const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
+    const access: VersionAccess = { local: unexpected, remote: unexpected };
+    const options: VersionTraversalOptions = { followReplacements: false, fetchRemotePredecessors: true };
+
+    // Exhaust both APIs to catch lookups scheduled after the first yield.
+    const keys: CubeKey[] = [];
+    for await (const key of ancestorKeys(source, access, options)) keys.push(key);
+    expect(keys).toEqual([c]);
+    expect(await ancestorKeyStrings(source, access, options)).toEqual(new Set([c.toString("hex")]));
+  });
+
+  /**
+   * D names twelve predecessors. A reader asks for one result at a time.
+   * With a limit of 2 the first next() starts two reads. Delivering the first
+   * result leaves one read pending until the reader asks for another result and starts the third.
+   * Limits 1 and 10 follow the same rule, while Infinity starts all twelve.
+   *
+   * Check both the number of reads started and the twelve keys returned.
+   * Otherwise a scheduler could exceed the network budget while paused or
+   * mistake the concurrency limit for a cap on the length of the history.
+   */
+  it.each([1, 2, 10, Infinity])("starts at most %s reads at once and refills only on demand", async (concurrency: number) => {
+    // Each key has its own gate. Only the test can complete a read, so no
+    // real network delays can affect how many requests are in flight.
+    const targets: CubeKey[] = Array.from({ length: 12 }, (_, i: number): CubeKey => Buffer.alloc(32, i + 10) as CubeKey);
+    const gates: DeferredPromise<void>[] = targets.map((): DeferredPromise<void> => new DeferredPromise());
+    const requests: CubeKey[] = [];
+    const read: VersionLoader<VersionInfo> = async (key: CubeKey): Promise<VersionInfo> => {
+      const index: number = requests.push(key) - 1;
+      await gates[index].promise;
+      return { key, predecessors: [] };
+    };
+
+    // Each result is a leaf. Only the original twelve keys can be requested.
+    const stream: AsyncGenerator<VersionInfo> = availableAncestors(
+      { key: d, predecessors: targets }, { local: read }, { concurrency });
+    try {
+      for (let i: number = 0; i < targets.length; i++) {
+        // After i completed reads the reader can start at most i + limit
+        // requests in total, capped by the number of advertised keys.
+        const result: Promise<IteratorResult<VersionInfo>> = stream.next();
+        const started: number = Math.min(i + concurrency, targets.length);
+        await vi.waitFor(() => expect(requests.length).toBe(started), { interval: 1 });
+        // Release just the oldest pending request and pause after its yield.
+        gates[i].resolve();
+        expect((await result).value.key).toEqual(targets[i]);
+
+        expect(requests).toEqual(targets.slice(0, started));
+      }
+      expect((await stream.next()).done).toBe(true);
+    } finally {
+      // An assertion may fail while next() is waiting. Unblock it before
+      // asking the generator to close so cleanup cannot hang.
+      for (const gate of gates) gate.resolve();
+      await stream.return(undefined);
+    }
+  });
+
+  /**
+   * D names C, B and one more version. The reader starts C and B, receives
+   * B first and closes the stream. B names A, but the reader no longer needs
+   * A or the third direct version. Neither request should start. When C later
+   * rejects, that failure must not escape as an unhandled rejection.
+   */
+  it("leaves queued and indirect targets unread when the reader stops after B", async (): Promise<void> => {
+    // Hold C open so that B is guaranteed to arrive before the reader stops.
+    const pending: DeferredPromise<VersionInfo> = new DeferredPromise();
+    const requested: CubeKey[] = [];
+    const remote: VersionLoader<VersionInfo> = async (key: CubeKey): Promise<VersionInfo> => {
+      requested.push(key);
+      return key.equals(c) ? pending.promise : history[1];
+    };
+
+    // The third direct target cannot start until a slot is refilled.
+    const extra: CubeKey = Buffer.alloc(32, 9) as CubeKey;
+    const stream: AsyncGenerator<VersionInfo> = availableAncestors(
+      { key: d, predecessors: [c, b, extra] }, { local: remote, remote },
+      { concurrency: 2, fetchRemotePredecessors: true });
+    expect((await stream.next()).value).toBe(history[1]);
+    // Stop before requesting a second result. Vitest reports any unhandled
+    // rejection from the peer request that outlives this iterator.
+    await stream.return(undefined);
+    pending.reject(new Error("late peer failure"));
+    expect(requested).toEqual([c, b]);
+  });
+
+  /**
+   * D names C and B. C is incomplete, while both its metadata and the
+   * complete B could lead to A. A direct-only reader must yield just B,
+   * without inspecting C's metadata or fetching A through either path.
+   * Looking past direct links would cause unnecessary reads.
+   */
+  it("skips missing C and yields B without following either link to A", async (): Promise<void> => {
+    const requests: CubeKey[] = [];
+    const inspections: CubeKey[] = [];
+    const access: VersionAccess = {
+      local: async (key: CubeKey): Promise<VersionSource | undefined> => {
+        requests.push(key);
+        return key.equals(c) ? undefined : load(key);
+      },
+      // Record metadata reads separately since the returned bodies alone
+      // cannot reveal whether C's fragment was unnecessarily inspected.
+      loadLocalMetadata: async (key: CubeKey): Promise<VersionInfo> => {
+        inspections.push(key);
+        return { key, predecessors: [a] };
+      },
+    };
+    const stream: AsyncGenerator<VersionSource> = availableAncestors({ key: d, predecessors: [c, b] },
+      access, { followReplacements: false, concurrency: 1 });
+    expect((await stream.next()).value).toBe(history[1]);
+    expect((await stream.next()).done).toBe(true);
+    expect(requests).toEqual([c, b]);
+    expect(inspections).toEqual([]);
+  });
+
+  /**
+   * D names A and the caller permits network access, but its adapter only
+   * provides local storage. A must still be returned from that store or a
+   * reader enabling remote access would lose locally available history.
+   */
+  it("falls back to the local loader when no remote loader exists", async (): Promise<void> => {
+    const stream: AsyncGenerator<VersionSource> = availableAncestors(
+      { key: d, predecessors: [a] }, { local: load }, { fetchRemotePredecessors: true });
+    expect((await stream.next()).value).toBe(history[0]);
+    expect((await stream.next()).done).toBe(true);
+  });
+
+  /**
+   * Invalid limits must fail before reading any peer or local data. Zero
+   * could stall the scheduler and fractional values could exceed a caller's budget.
+   */
+  it.each([0, -1, 1.5, NaN, -Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects concurrency %s before starting a lookup", async (concurrency: number) => {
+      const read: VersionLoader = async (): Promise<never> => { throw new Error("unexpected read"); };
+      const stream: AsyncGenerator<VersionSource> = availableAncestors(
+        { key: d, predecessors: [b] }, { local: read }, { concurrency });
+      await expect(stream.next()).rejects.toThrow(RangeError);
+    });
+
+  /**
+   * D advertises C, B, A. The reader pauses after C while A finishes before
+   * B. Resuming must yield A first, even though B was requested earlier.
+   * Racing already settled promises can silently revert to request order.
+   */
+  it("preserves completion order while the reader is paused", async (): Promise<void> => {
+    const second: DeferredPromise<VersionInfo> = new DeferredPromise();
+    const third: DeferredPromise<VersionInfo> = new DeferredPromise();
+    const read: VersionLoader<VersionInfo> = (key: CubeKey): Promise<VersionInfo> => {
+      if (key.equals(c)) return Promise.resolve(history[2]);
+      return key.equals(b) ? second.promise : third.promise;
+    };
+    const stream: AsyncGenerator<VersionInfo> = availableAncestors(
+      { key: d, predecessors: [c, b, a] }, { local: read }, { concurrency: 3 });
+    expect((await stream.next()).value).toBe(history[2]);
+
+    // Settle both requests before asking for another value. No wall clock
+    // delay is needed because the loader returns the gated promises directly.
+    third.resolve(history[0]);
+    second.resolve(history[1]);
+    await Promise.all([third.promise, second.promise]);
+    expect((await stream.next()).value).toBe(history[0]);
+    expect((await stream.next()).value).toBe(history[1]);
+    expect((await stream.next()).done).toBe(true);
+  });
+
+  /**
+   * D names C and B. Reading C fails synchronously in the local store or
+   * asynchronously at a peer. B and its predecessor A must still be yielded
+   * with one or two slots. A failed request must neither consume a slot
+   * forever nor terminate the history before the reachable branch is read.
+   */
+  it.each([
+    { concurrency: 1, remote: false }, { concurrency: 1, remote: true },
+    { concurrency: 2, remote: false }, { concurrency: 2, remote: true },
+  ])("skips failed C and follows B to A with concurrency=$concurrency and remote=$remote",
+    async ({ concurrency, remote }): Promise<void> => {
+      const read: VersionLoader = (key: CubeKey): Promise<VersionSource | undefined> => {
+        if (!key.equals(c)) return load(key);
+        if (remote) return Promise.reject(new Error("peer disconnected"));
+        throw new Error("local read failed");
+      };
+      // Only the chosen loader can supply B and A.
+      const access: VersionAccess = remote ? { local: missing, remote: read } : { local: read };
+      const stream: AsyncGenerator<VersionSource> = availableAncestors(
+        { key: d, predecessors: [c, b] }, access, { concurrency, fetchRemotePredecessors: remote });
+      expect((await stream.next()).value).toBe(history[1]);
+      expect((await stream.next()).value).toBe(history[0]);
+      expect((await stream.next()).done).toBe(true);
+    });
+
+  /**
+   * D names only C. The peer fails to supply C, but a local fragment may
+   * still reveal B. A readable fragment must lead to B and A without ever
+   * yielding C. If metadata also fails, the history must end normally.
+   */
+  it.each([true, false])("handles failed remote reads with readable metadata=%s",
+    async (readable: boolean): Promise<void> => {
+      const access: VersionAccess = {
+        local: missing,
+        remote: async (key: CubeKey): Promise<VersionSource | undefined> => {
+          if (key.equals(c)) throw new Error("peer disconnected");
+          return load(key);
+        },
+        loadLocalMetadata: async (): Promise<VersionInfo> => {
+          if (!readable) throw new Error("local fragment unavailable");
+          return history[2];
+        },
+      };
+      // C is the sole path to B. Only its local metadata can establish that link.
+      const stream: AsyncGenerator<VersionSource> = availableAncestors(
+        { key: d, predecessors: [c] }, access, { fetchRemotePredecessors: true });
+      if (readable) {
+        expect((await stream.next()).value).toBe(history[1]);
+        expect((await stream.next()).value).toBe(history[0]);
+      }
+      expect((await stream.next()).done).toBe(true);
+    });
+
+  /**
+   * D advertises C before B. The peer holding C stalls, while B and its
+   * predecessor A are ready. Both must reach the reader before C is released.
+   * Waiting for the first peer or the entire first level would freeze history.
+   */
+  it("streams a fast branch and its ancestors past a pending sibling", async (): Promise<void> => {
+    const source: VersionInfo = { key: d, predecessors: [c, b] };
+    const delayed: DeferredPromise<VersionInfo> = new DeferredPromise();
+    const requests: CubeKey[] = [];
+    const remote: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
+      requests.push(key);
+      return key.equals(c) ? delayed.promise : load(key);
+    };
+
+    // Keep C blocked across both reads. Recording requests also detects a
+    // second lookup of B when C eventually reveals its own predecessor.
+    const stream: AsyncGenerator<VersionSource> = availableAncestors(source, { local: missing, remote },
+      { concurrency: 2, fetchRemotePredecessors: true });
+    try {
+      expect((await stream.next()).value).toBe(history[1]);
+      expect((await stream.next()).value).toBe(history[0]);
+      expect(requests).toEqual([c, b, a]);
+    } finally {
+      delayed.resolve(history[2]);
+    }
+    expect((await stream.next()).value).toBe(history[2]);
+    expect((await stream.next()).done).toBe(true);
+    expect(requests).toEqual([c, b, a]);
+  });
+
+  /**
+   * Two distinct key buffers name B and B links back to D. Neither the cycle
+   * nor the duplicate should start another lookup. With direct-only reads A
+   * stays untouched, and concurrent local reads must never contact peers.
+   */
+  it.each([true, false])("deduplicates concurrent local reads with followReplacements=%s", async (follow: boolean) => {
+    const source: VersionInfo = { key: d, predecessors: [b, Buffer.from(b) as CubeKey] };
+    const requests: CubeKey[] = [];
+    const remoteRequests: CubeKey[] = [];
+    const access: VersionAccess = {
+      local: async (key: CubeKey): Promise<VersionSource | undefined> => {
+        requests.push(key);
+        if (key.equals(b)) return { key: b, predecessors: [d, a] };
+        return load(key);
+      },
+      // A thrown error is treated as a miss, so record peer calls directly.
+      remote: async (key: CubeKey): Promise<undefined> => {
+        remoteRequests.push(key);
+        return undefined;
+      },
+    };
+
+    // Compare both outputs and calls. Filtering duplicates only after the
+    // request completes would hide unnecessary reads from an output-only test.
+    const keys: CubeKey[] = [];
+    for await (const body of availableAncestors(source, access, { concurrency: 2, followReplacements: follow })) {
+      if ("predecessors" in body) keys.push(body.key);
+    }
+    expect(keys).toEqual(follow ? [b, a] : [b]);
+    expect(requests).toEqual(keys);
+    expect(remoteRequests).toEqual([]);
+  });
+
+  /**
+   * A reader takes just the first option from D's history. By default C must
+   * appear first and B must remain unread, even with remote access enabled.
+   * Speculative requests here would change the cost of existing lazy readers.
+   */
+  it("keeps sequential discovery lazy by default", async (): Promise<void> => {
+    const requests: CubeKey[] = [];
+    const remote: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
+      requests.push(key);
+      return load(key);
+    };
+    // Stop at the first result to distinguish lazy reads from ordered buffering.
+    for await (const body of availableAncestors({ key: d, predecessors: [c, b] },
+      { local: missing, remote }, { fetchRemotePredecessors: true })) {
+      expect(body).toBe(history[2]);
+      break;
+    }
+    expect(requests).toEqual([c]);
+  });
 
   /**
    * B replaces A and C replaces B. D can list B before C, name C and A while omitting B, or
@@ -348,7 +709,7 @@ describe("Unordered replacement claims", () => {
    * receive its richer NamedVersion values from `local`; the smaller metadata projection
    * is only a traversal input and must never be yielded as a historical body.
    */
-  it("follows replacement links from a locally stored first Cube when the full Veritum is missing", async () => {
+  it.each([1, 2])("follows incomplete Verita without yielding fragments with concurrency=%s", async (concurrency: number) => {
     // Represent local storage where C's complete Veritum cannot be reconstructed, but its
     // leading Cube still provides the REPLACES relationship needed to continue the search.
     const source: VersionInfo = { key: d, predecessors: [c] };
@@ -372,7 +733,7 @@ describe("Unordered replacement claims", () => {
     // C's minimal metadata reveals B, but only the caller-facing NamedVersion records
     // for B and A are yielded, retaining fields the editor needs to display history.
     const bodies: NamedVersion[] = [];
-    for await (const body of availableAncestors(source, access)) bodies.push(body);
+    for await (const body of availableAncestors(source, access, { concurrency })) bodies.push(body);
     expect(bodies).toEqual([
       { key: b, predecessors: [a], title: "Version B" },
       { key: a, predecessors: [], title: "Version A" },
