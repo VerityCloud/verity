@@ -8,7 +8,7 @@ import { Relationship, RelationshipType } from "../../../src/cci/cube/relationsh
 import {
   ancestorKeys, directlyReferencedAncestorKeys, inheritedReplacementRelationships,
   availableAncestors, ancestorKeyStrings, isSameOrSuccessor,
-  replacementRelationships, VeritableVersionIndex, type TraversalOptions,
+  replacementRelationships, VeritableVersionIndex, type VersionTraversalOptions,
   type VersionInfo, type VersionLoader, type VersionAccess,
   type VersionSource,
 } from "../../../src/cci/cube/versioning";
@@ -217,7 +217,7 @@ describe("Unordered replacement claims", () => {
     const source: VersionInfo = { key: d, predecessors: [c, c] };
     const unexpected: VersionLoader = async (): Promise<never> => { throw new Error("unexpected lookup"); };
     const access: VersionAccess = { local: unexpected, remote: unexpected };
-    const options: TraversalOptions = { followReplacements: false, fetchRemotePredecessors: true };
+    const options: VersionTraversalOptions = { followReplacements: false, fetchRemotePredecessors: true };
 
     // Exhaust both APIs to catch lookups scheduled after the first yield.
     const keys: CubeKey[] = [];

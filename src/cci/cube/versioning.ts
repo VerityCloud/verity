@@ -74,7 +74,7 @@ export interface VersionAccess<T extends VersionSource = VersionSource> {
 }
 
 /** Controls whether readers consult historical bodies for additional claims. */
-export interface TraversalOptions {
+export interface VersionTraversalOptions {
   /** Follow indirect links by default. Set false to use only direct claims. */
   followReplacements?: boolean;
   /** Permit network requests for missing predecessors. Defaults to false. */
@@ -82,7 +82,7 @@ export interface TraversalOptions {
 }
 
 /** Options for streaming historical values with availableAncestors(). */
-export interface VersionOptions extends TraversalOptions {
+export interface AvailableAncestorsOptions extends VersionTraversalOptions {
   /**
    * Maximum simultaneous predecessor lookups per availableAncestors() call.
    * Defaults to 1 for lazy sequential retrieval. Accepts a positive safe integer
@@ -98,7 +98,7 @@ export interface VersionOptions extends TraversalOptions {
 }
 
 /** Publication policy. The field count does not limit membership checks. */
-export interface ReplacementOptions extends TraversalOptions {
+export interface VersionReplacementOptions extends VersionTraversalOptions {
   /** Positive integer including the explicitly supplied predecessor. */
   maxReplacements?: number;
 }
@@ -165,7 +165,7 @@ export function directlyReferencedAncestorKeys(value: VersionSource): readonly C
  * }
  */
 export async function* ancestorKeys(
-  value: VersionSource, access: VersionAccess, options: TraversalOptions = {},
+  value: VersionSource, access: VersionAccess, options: VersionTraversalOptions = {},
 ): AsyncGenerator<CubeKey> {
   const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
   const pending: CubeKey[] = [];
@@ -197,7 +197,7 @@ export async function* ancestorKeys(
  * const obsolete = await ancestorKeyStrings(current, versionAccess(cockpit));
  * const remaining = savedKeys.filter(key => !obsolete.has(key));
  */
-export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: TraversalOptions = {}): Promise<Set<string>> {
+export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: VersionTraversalOptions = {}): Promise<Set<string>> {
   const keys: Set<string> = new Set();
   for await (const key of ancestorKeys(value, access, options)) keys.add(keyVariants(key).keyString);
   return keys;
@@ -225,7 +225,7 @@ export async function ancestorKeyStrings(value: VersionSource, access: VersionAc
  * }
  */
 export async function* availableAncestors<T extends VersionSource>(
-  value: VersionSource, access: VersionAccess<T>, options: VersionOptions = {},
+  value: VersionSource, access: VersionAccess<T>, options: AvailableAncestorsOptions = {},
 ): AsyncGenerator<T> {
   // Validate before touching storage. Permission to contact peers is independent
   // of the number of lookups that can run together.
@@ -315,7 +315,7 @@ export async function* availableAncestors<T extends VersionSource>(
  * satisfy V2. Verify the publisher separately before trusting the claims.
  */
 export async function isSameOrSuccessor(
-  candidate: VersionReference, required: VersionReference, access: VersionAccess, options: TraversalOptions = {},
+  candidate: VersionReference, required: VersionReference, access: VersionAccess, options: VersionTraversalOptions = {},
 ): Promise<boolean> {
   const target: CubeKey = await referenceKey(required);
   const key: CubeKey = await referenceKey(candidate);
@@ -368,7 +368,7 @@ export async function isSameOrSuccessor(
  * Veritum and use this helper to build its REPLACES relationships.
  */
 export async function replacementRelationships(
-  previous: VersionReference, access: VersionAccess, options: ReplacementOptions = {},
+  previous: VersionReference, access: VersionAccess, options: VersionReplacementOptions = {},
 ): Promise<Relationship[]> {
   const limit: number = publicationLimit(options);
   const key: CubeKey = await referenceKey(previous);
@@ -391,7 +391,7 @@ export async function replacementRelationships(
  * only claims explicitly present on the source, without any lookups.
  */
 export async function inheritedReplacementRelationships(
-  source: VersionSource, access: VersionAccess, options: ReplacementOptions = {},
+  source: VersionSource, access: VersionAccess, options: VersionReplacementOptions = {},
 ): Promise<Relationship[]> {
   const limit: number = publicationLimit(options);
   const links: Relationship[] = [];
@@ -473,7 +473,7 @@ export class VeritableVersionIndex<T = Veritable> {
    * change during retrieval, await ancestorKeyStrings() yourself, check that
    * the collection is still active, then call record() synchronously.
    */
-  async add(value: T & Veritable, access: VersionAccess, options: TraversalOptions = {}): Promise<boolean> {
+  async add(value: T & Veritable, access: VersionAccess, options: VersionTraversalOptions = {}): Promise<boolean> {
     return this.record(await value.getKeyString(), value, await ancestorKeyStrings(value, access, options));
   }
 }
@@ -496,13 +496,13 @@ async function referenceKey(value: VersionReference): Promise<CubeKey> {
 }
 
 /** Prefer local metadata for claim traversal unless the caller opts into remote reads. */
-function loadClaims(key: CubeKey, access: VersionAccess, options: TraversalOptions): Promise<VersionSource | undefined> {
+function loadClaims(key: CubeKey, access: VersionAccess, options: VersionTraversalOptions): Promise<VersionSource | undefined> {
   if (options.fetchRemotePredecessors && access.remote) return access.remote(key);
   return access.loadLocalMetadata ? access.loadLocalMetadata(key) : access.local(key);
 }
 
 /** Validate the field budget before making any retrieval requests. */
-function publicationLimit(options: ReplacementOptions): number {
+function publicationLimit(options: VersionReplacementOptions): number {
   const limit: number = options.maxReplacements ?? cciConstants.maxReplacements;
   if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Expected a positive replacement limit");
   return limit;
