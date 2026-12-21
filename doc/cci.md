@@ -146,7 +146,11 @@ An arbitrary post claiming to replace another post is insufficient evidence of a
   body unavailable, but its advertised key still counts as obsolete.
 * Use `{ followReplacements: false }` for direct claims only. Otherwise
   discovery follows all locally available paths, skipping duplicates and
-  cycles. `availableAncestors` yields complete bodies in discovery order.
+  cycles. `ancestorKeyStrings` collects advertised keys even for unavailable
+  versions. `availableAncestors` streams complete bodies in discovery order
+  by default. Set `concurrency` above 1 to yield bodies as reads complete.
+  This can substantially increase network traffic for large Verita when
+  remote retrieval is enabled.
 * Only `{ fetchRemotePredecessors: true }` enables network retrieval.
   Applications supplying a custom `VersionAccess` must keep its `local`
   loader local and may provide a separate `remote` loader. A key supplied

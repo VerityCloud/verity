@@ -30,7 +30,10 @@ export interface VersionInfo {
   readonly predecessors: readonly CubeKey[];
 }
 
+/** A full Veritable or a model exposing just its version claims. */
 export type VersionSource = Veritable | VersionInfo;
+
+/** Resolve one key, returning undefined for an unavailable version. */
 export type VersionLoader<T extends VersionSource = VersionSource> = (key: CubeKey) => Promise<T | undefined>;
 
 /**
@@ -60,6 +63,36 @@ export interface VersionAccess<T extends VersionSource = VersionSource> {
   remote?: VersionLoader<T>;
 }
 
+/** Controls whether readers consult historical bodies for additional claims. */
+export interface TraversalOptions {
+  /** Follow indirect links by default. Set false to use only direct claims. */
+  followReplacements?: boolean;
+  /** Permit network requests for missing predecessors. Defaults to false. */
+  fetchRemotePredecessors?: boolean;
+}
+
+/** Options for streaming historical values with availableAncestors(). */
+export interface VersionOptions extends TraversalOptions {
+  /**
+   * Maximum simultaneous predecessor lookups per availableAncestors() call.
+   * Defaults to 1 for lazy sequential retrieval. Accepts a positive safe integer
+   * or Infinity for unrestricted concurrency. This does not limit history depth.
+   *
+   * For a complete history or more than the first one or two predecessors,
+   * consider 10 to match the recommended maximum number of REPLACES relationships
+   * per Veritum. With fetchRemotePredecessors enabled, concurrent retrieval of
+   * old versions can cause significant unexpected network load, especially for
+   * large Verita whose bodies each require many Cube requests.
+   */
+  concurrency?: number;
+}
+
+/** Publication policy. The field count does not limit membership checks. */
+export interface ReplacementOptions extends TraversalOptions {
+  /** Positive integer including the explicitly supplied predecessor. */
+  maxReplacements?: number;
+}
+
 /** Adapt a Cockpit or VeritumRetriever while preserving its retrieval context. */
 export function versionAccess(retriever: VeritumRetrievalInterface): VersionAccess<Veritable> {
   return {
@@ -76,14 +109,6 @@ export function versionAccess(retriever: VeritumRetrievalInterface): VersionAcce
   };
 }
 
-/** Choose the local path unless the application explicitly authorises peer requests. */
-function loader<T extends VersionSource>(access: VersionAccess<T>, options: VersionOptions): VersionLoader {
-  return options.fetchRemotePredecessors && access.remote
-    ? access.remote
-    : access.loadLocalMetadata ?? access.local;
-}
-type VersionReference = VersionSource | CubeKey | string;
-
 /**
  * Return every obsolete target in field order. Publishers should list the
  * immediate predecessor first, but readers cannot assume this.
@@ -91,85 +116,6 @@ type VersionReference = VersionSource | CubeKey | string;
 export function predecessorKeys(value: VersionSource): readonly CubeKey[] {
   return "predecessors" in value ? value.predecessors :
     value.getRelationships(RelationshipType.REPLACES).map((rel: Relationship): CubeKey => rel.remoteKey);
-}
-
-async function referenceKey(value: VersionReference): Promise<CubeKey> {
-  if (typeof value === "string" || Buffer.isBuffer(value)) {
-    return keyVariants(value).binaryKey as CubeKey;
-  }
-  return "getKey" in value ? value.getKey() : value.key;
-}
-
-/** Controls whether readers consult historical bodies for additional claims. */
-export interface VersionOptions {
-  /** Follow indirect links by default. Set false to use only direct claims. */
-  followReplacements?: boolean;
-  /** Permit network requests for missing predecessors. Defaults to false. */
-  fetchRemotePredecessors?: boolean;
-  /**
-   * Maximum simultaneous predecessor lookups per availableAncestors() call.
-   * Defaults to 1 for lazy sequential retrieval. Accepts a positive safe integer
-   * or Infinity for unrestricted concurrency. This does not limit history depth.
-   *
-   * For a complete history or more than the first one or two predecessors,
-   * consider 10 to match the recommended maximum number of REPLACES relationships
-   * per Veritum. With fetchRemotePredecessors enabled, concurrent retrieval of
-   * old versions can cause significant unexpected network load, especially for
-   * large Verita whose bodies each require many Cube requests.
-   */
-  concurrency?: number;
-}
-
-/** Publication policy. The field count does not limit membership checks. */
-export interface ReplacementOptions extends VersionOptions {
-  /** Positive integer including the explicitly supplied predecessor. */
-  maxReplacements?: number;
-}
-
-/** Validate the field budget before making any retrieval requests. */
-function publicationLimit(options: ReplacementOptions): number {
-  const limit: number = options.maxReplacements ?? cciConstants.maxReplacements;
-  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Expected a positive replacement limit");
-  return limit;
-}
-
-/**
- * Yield each advertised key once, optionally following indirect links. Visit direct claims before loading
- * any bodies so membership checks work even when historical content is missing.
- * Discovery order carries no chronological guarantee.
- */
-export async function* ancestorKeys(value: VersionSource, access: VersionAccess, options: VersionOptions = {}): AsyncGenerator<CubeKey> {
-  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
-  const pending: CubeKey[] = [];
-  let current: VersionSource | undefined = value;
-
-  // Breadth-first traversal keeps other paths alive across gaps and cycles.
-  for (let next: number = 0; ; next++) {
-    if (current) {
-      for (const key of predecessorKeys(current)) {
-        const id: string = keyVariants(key).keyString;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        pending.push(key);
-        yield key;
-      }
-    }
-    if (options.followReplacements === false || next === pending.length) return;
-    current = await loader(access, options)(pending[next]);
-  }
-}
-
-/** Copy distinct claims in discovery order without replacing the source itself. */
-export async function inheritedReplacementRelationships(
-  source: VersionSource, access: VersionAccess, options: ReplacementOptions = {},
-): Promise<Relationship[]> {
-  const limit: number = publicationLimit(options);
-  const links: Relationship[] = [];
-  for await (const key of ancestorKeys(source, access, options)) {
-    links.push(new Relationship(RelationshipType.REPLACES, key));
-    if (links.length === limit) break;
-  }
-  return links;
 }
 
 /**
@@ -198,6 +144,34 @@ export async function* availableAncestors<T extends VersionSource>(
   const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
   const pending: CubeKey[] = [];
   let next: number = 0;
+
+  // Record completions in arrival order, including misses and failures. Observe
+  // every rejection even if the caller stops while another request is pending.
+  type Result = { body?: T, fragment?: VersionInfo };
+  const ready: Result[] = [];
+  let wake: DeferredPromise<void> = new DeferredPromise();
+  let outstanding: number = 0;
+
+  // Count buffered completions against the limit. A paused consumer cannot
+  // trigger more network traffic or accumulate the rest of the history.
+  enqueue(value);
+  while (next < pending.length || outstanding > 0) {
+    while (next < pending.length && outstanding < limit) {
+      outstanding++;
+      void lookup(pending[next++]);
+    }
+    if (!ready.length) await wake.promise;
+    const result: Result = ready.shift()!;
+    if (!ready.length) wake = new DeferredPromise();
+    outstanding--;
+
+    // Yield before refilling the slot. With the default limit a caller can
+    // take one version and stop without ever starting a second retrieval.
+    if (result.body) yield result.body;
+    const source: VersionSource | undefined = result.body ?? result.fragment;
+    if (follow && source) enqueue(source);
+  }
+
   /** Queue direct targets in field order for breadth-first sequential reads. */
   function enqueue(source: VersionSource): void {
     for (const key of predecessorKeys(source)) {
@@ -207,13 +181,6 @@ export async function* availableAncestors<T extends VersionSource>(
       pending.push(key);
     }
   }
-
-  // Record completions in arrival order, including misses and failures. Observe
-  // every rejection even if the caller stops while another request is pending.
-  type Result = { body?: T, fragment?: VersionInfo };
-  const ready: Result[] = [];
-  let wake: DeferredPromise<void> = new DeferredPromise();
-  let outstanding: number = 0;
 
   /** Treat both synchronous loader errors and rejected reads as unavailable data. */
   async function tryRead<V extends VersionSource>(load: VersionLoader<V>, key: CubeKey): Promise<V | undefined> {
@@ -236,30 +203,10 @@ export async function* availableAncestors<T extends VersionSource>(
     ready.push({ body, fragment });
     wake.resolve();
   }
-
-  // Count buffered completions against the limit. A paused consumer cannot
-  // trigger more network traffic or accumulate the rest of the history.
-  enqueue(value);
-  while (next < pending.length || outstanding > 0) {
-    while (next < pending.length && outstanding < limit) {
-      outstanding++;
-      void lookup(pending[next++]);
-    }
-    if (!ready.length) await wake.promise;
-    const result: Result = ready.shift()!;
-    if (!ready.length) wake = new DeferredPromise();
-    outstanding--;
-
-    // Yield before refilling the slot. With the default limit a caller can
-    // take one version and stop without ever starting a second retrieval.
-    if (result.body) yield result.body;
-    const source: VersionSource | undefined = result.body ?? result.fragment;
-    if (follow && source) enqueue(source);
-  }
 }
 
 /** Collect canonical keys for batch filtering and incremental replacement. */
-export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: VersionOptions = {}): Promise<Set<string>> {
+export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: TraversalOptions = {}): Promise<Set<string>> {
   const keys: Set<string> = new Set();
   for await (const key of ancestorKeys(value, access, options)) keys.add(keyVariants(key).keyString);
   return keys;
@@ -267,13 +214,13 @@ export async function ancestorKeyStrings(value: VersionSource, access: VersionAc
 
 /** Directional match. An old version cannot fulfil a requirement for a newer one. */
 export async function isSameOrSuccessor(
-  candidate: VersionReference, required: VersionReference, access: VersionAccess, options: VersionOptions = {},
+  candidate: VersionReference, required: VersionReference, access: VersionAccess, options: TraversalOptions = {},
 ): Promise<boolean> {
   const target: CubeKey = await referenceKey(required);
   const key: CubeKey = await referenceKey(candidate);
   if (key.equals(target)) return true;
   const source: VersionSource | undefined =
-    typeof candidate === "string" || Buffer.isBuffer(candidate) ? await loader(access, options)(key) : candidate;
+    isKey(candidate) ? await loadClaims(key, access, options) : candidate;
   if (!source) return false;
   for await (const ancestor of ancestorKeys(source, access, options)) {
     if (ancestor.equals(target)) return true;
@@ -290,9 +237,22 @@ export async function replacementRelationships(
   const result: Relationship[] = [new Relationship(RelationshipType.REPLACES, key)];
   if (limit === 1) return result;
   const source: VersionSource | undefined =
-    typeof previous === "string" || Buffer.isBuffer(previous) ? await loader(access, options)(key) : previous;
+    isKey(previous) ? await loadClaims(key, access, options) : previous;
   if (source) result.push(...await inheritedReplacementRelationships(source, access, { ...options, maxReplacements: limit - 1 }));
   return result;
+}
+
+/** Copy distinct claims in discovery order without replacing the source itself. */
+export async function inheritedReplacementRelationships(
+  source: VersionSource, access: VersionAccess, options: ReplacementOptions = {},
+): Promise<Relationship[]> {
+  const limit: number = publicationLimit(options);
+  const links: Relationship[] = [];
+  for await (const key of ancestorKeys(source, access, options)) {
+    links.push(new Relationship(RelationshipType.REPLACES, key));
+    if (links.length === limit) break;
+  }
+  return links;
 }
 
 /** Resolve a saved key through a linear successor map, stopping at cycles. */
@@ -313,10 +273,13 @@ export class VeritableVersionIndex<T = Veritable> {
   private readonly successors: Map<string, string> = new Map();
   private readonly models: Map<string, T> = new Map();
 
+  /** Visible models, excluding any known to have been replaced. */
   get current(): ReadonlyMap<string, T> { return this.models; }
 
+  /** Resolve a saved key using the successors recorded in this collection. */
   latest(key: string): string { return latestVersionKey(key, this.successors); }
 
+  /** A key may already be obsolete before its model arrives. */
   isReplaced(key: string): boolean { return this.successors.has(key); }
 
   /** Apply resolved ancestry synchronously after the caller checks its current visit.
@@ -335,7 +298,63 @@ export class VeritableVersionIndex<T = Veritable> {
   }
 
   /** Convenience for callers consuming Veritables directly. */
-  async add(value: T & Veritable, access: VersionAccess, options: VersionOptions = {}): Promise<boolean> {
+  async add(value: T & Veritable, access: VersionAccess, options: TraversalOptions = {}): Promise<boolean> {
     return this.record(await value.getKeyString(), value, await ancestorKeyStrings(value, access, options));
   }
+}
+
+// Private helpers
+
+type VersionReference = VersionSource | CubeKey | string;
+
+/** Distinguish bare references from values that already carry their own claims. */
+function isKey(value: VersionReference): value is string | CubeKey {
+  return typeof value === "string" || Buffer.isBuffer(value);
+}
+
+/** Normalize keys for binary comparisons without fetching a version. */
+async function referenceKey(value: VersionReference): Promise<CubeKey> {
+  if (isKey(value)) {
+    return keyVariants(value).binaryKey as CubeKey;
+  }
+  return "getKey" in value ? value.getKey() : value.key;
+}
+
+/** Prefer local metadata for claim traversal unless the caller opts into remote reads. */
+function loadClaims(key: CubeKey, access: VersionAccess, options: TraversalOptions): Promise<VersionSource | undefined> {
+  if (options.fetchRemotePredecessors && access.remote) return access.remote(key);
+  return access.loadLocalMetadata ? access.loadLocalMetadata(key) : access.local(key);
+}
+
+/**
+ * Yield each advertised key once, optionally following indirect links. Visit direct claims before loading
+ * any bodies so membership checks work even when historical content is missing.
+ * Discovery order carries no chronological guarantee.
+ */
+async function* ancestorKeys(value: VersionSource, access: VersionAccess, options: TraversalOptions): AsyncGenerator<CubeKey> {
+  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
+  const pending: CubeKey[] = [];
+  let current: VersionSource | undefined = value;
+
+  // Breadth-first traversal keeps other paths alive across gaps and cycles.
+  for (let next: number = 0; ; next++) {
+    if (current) {
+      for (const key of predecessorKeys(current)) {
+        const id: string = keyVariants(key).keyString;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        pending.push(key);
+        yield key;
+      }
+    }
+    if (options.followReplacements === false || next === pending.length) return;
+    current = await loadClaims(pending[next], access, options);
+  }
+}
+
+/** Validate the field budget before making any retrieval requests. */
+function publicationLimit(options: ReplacementOptions): number {
+  const limit: number = options.maxReplacements ?? cciConstants.maxReplacements;
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Expected a positive replacement limit");
+  return limit;
 }
