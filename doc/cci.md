@@ -132,50 +132,6 @@ Codes 128 and above are reserved for application-specific usage.
 
 **Next Cube Reference**: Contains the 32-byte key of the target cube. Facilitates the assembly of content spanning multiple cubes by concatenating the field prior to this field with the first field of the same type in the referenced cube. This may be chained multiple times for content of arbitrary length.
 
-## Versioned posts
-
-The helpers in `cci/cube/versioning` accept a `Veritable` (Cube or Veritum) or a
-`VersionInfo` projection for applications that parse publications into domain models.
-Applications choose the trusted Identity and the objects their loader accepts.
-An arbitrary post claiming to replace another post is insufficient evidence of authority.
-
-* Each REPLACES target is independently obsolete. Its position makes no
-  chronological guarantee. Pass `versionAccess(cockpit)` or
-  `versionAccess(veritumRetriever)` to the versioning helpers. They follow
-  local history by default. A missing root or continuation Cube makes the
-  body unavailable, but its advertised key still counts as obsolete.
-* `directlyReferencedAncestorKeys(post)` reads exactly the REPLACES targets
-  present on the post, including duplicates. For distinct binary keys, use
-  `for await (const key of ancestorKeys(post, versionAccess(cockpit)))`.
-  This yields direct targets before looking up earlier versions.
-* Use `{ followReplacements: false }` for direct claims only. Otherwise
-  discovery follows all locally available paths, skipping duplicates and
-  cycles. `ancestorKeyStrings` collects advertised keys even for unavailable
-  versions. `availableAncestors` streams complete bodies in discovery order
-  by default. Set `concurrency` above 1 to yield bodies as reads complete.
-  This can substantially increase network traffic for large Verita when
-  remote retrieval is enabled.
-* Only `{ fetchRemotePredecessors: true }` enables network retrieval.
-  Applications supplying a custom `VersionAccess` must keep its `local`
-  loader local and may provide a separate `remote` loader. A key supplied
-  instead of a source object is resolved using the same policy.
-* Publish with `replacementRelationships(previous, versionAccess(cockpit), { maxReplacements: 5 })`
-  to override the default of ten in `cciConstants.maxReplacements`. The edited
-  version occupies the first slot. Remaining slots copy distinct claims in
-  discovery order. Recursive publication stops when the budget fills.
-  `inheritedReplacementRelationships` copies claims without adding the source.
-  Update the author's post list to advertise the successor and remove its predecessor.
-* Use a separate `VeritableVersionIndex` for each trusted collection. Supply only
-  accepted posts with one authoritative successor per predecessor. Use `add`
-  for Veritables or `record` for parsed models with resolved ancestor keys.
-  Rebuild from the authoritative list when changing collections. The index
-  processes additions and replacement links, and does not infer withdrawals.
-
-Use `cci/identity/postListener` to subscribe to one or more Identities before
-enumerating their posts. Each `begin()` starts an independent serial queue.
-Check `isCurrent(generation)` after asynchronous retrieval before applying its
-result. Call `stop()` to detach handlers and `await drain()` before closing storage.
-
 ## Identity
 A CCI Identity describe a particular user.
 At the core of each Identity is its root Cube, a user-owned (P)MUC type Cube.

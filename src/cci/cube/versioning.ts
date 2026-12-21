@@ -9,6 +9,16 @@
  * It is completely different from the core level feature of mutable Cubes,
  * i.e. MUCs and PMUCs actually changing their content while retaining
  * their key.
+ *
+ * A REPLACES link is a claim by the publisher. Verify that the publisher
+ * has authority over the referenced posts before hiding them. Apply the
+ * same trust policy to older versions accepted by your loaders. Each
+ * accepted target is independently obsolete, even if a missing root or
+ * continuation Cube prevents reconstructing its body.
+ *
+ * Pass a Cube or Veritum directly, or expose a domain model's key and
+ * direct links as VersionInfo. Use ancestorKeys() for the advertised
+ * history and availableAncestors() for values you can actually display.
  */
 
 import { DeferredPromise } from "../../core/helpers/promises";
@@ -44,9 +54,9 @@ export type VersionLoader<T extends VersionSource = VersionSource> = (key: CubeK
  */
 export interface VersionAccess<T extends VersionSource = VersionSource> {
   /**
-   * Load a version value from local storage. `availableAncestors()` yields these
-   * values to its caller, so application adapters can keep returning their own
-   * complete model type here.
+   * Load a version value from local storage. This loader and loadLocalMetadata
+   * must never contact peers. Reserve network access for the remote loader.
+   * Return the complete model type callers expect from `availableAncestors()`.
    */
   local: VersionLoader<T>;
   /**
@@ -135,7 +145,8 @@ export function directlyReferencedAncestorKeys(value: VersionSource): readonly C
 /**
  * Stream the distinct binary keys this version replaces, excluding its own
  * key. Direct targets are yielded in field order before any lookup. Continuing
- * iteration follows links breadth first, one lookup at a time. Discovery order
+ * iteration follows links breadth first, one lookup at a time. Already seen
+ * keys are skipped, so cycles and overlapping paths terminate. Discovery order
  * does not establish which version was published first.
  *
  * A referenced key counts even if its body is missing. Local metadata can
@@ -324,14 +335,17 @@ export async function isSameOrSuccessor(
  * The first relationship always names that version, even if it cannot be
  * retrieved. Remaining slots copy distinct older targets in discovery order.
  *
- * `maxReplacements` includes the first link and defaults to ten. Set it to
- * 1 to avoid historical lookups entirely. With `followReplacements: false`,
- * the previous version's own explicit targets can still fill remaining slots.
+ * `maxReplacements` includes the first link and defaults to
+ * `cciConstants.maxReplacements` (ten). Traversal stops as soon as the
+ * budget is filled. Set the limit to 1 to avoid historical lookups entirely.
+ * With `followReplacements: false`, explicit targets on the previous
+ * version can still fill remaining slots.
  * A bare key may require loading that version to read its targets. Lookups
  * are local unless `fetchRemotePredecessors` is enabled.
  *
  * This helper only builds relationships. The caller publishes the edited
- * content and manages which versions appear in the author's post list.
+ * content. For a versioned post, ensure the author's post list advertises
+ * the successor and remove the previous version from that list.
  * To preserve claims while serialising the same version, use
  * {@link inheritedReplacementRelationships} instead.
  *
@@ -407,7 +421,15 @@ export function latestVersionKey(key: string, successors: ReadonlyMap<string, st
 /**
  * Track the currently visible models in one trusted collection, even when
  * older versions arrive after their successors. Use a separate index per
- * collection and rebuild it when the authoritative set of posts changes.
+ * collection. The index tracks additions and replacements. It cannot infer
+ * withdrawals, so rebuild it from the authoritative list after a withdrawal.
+ *
+ * For live updates, call listener.begin() on a PostListener and observe
+ * each Identity before enumerating posts. This catches additions that
+ * arrive during enumeration.
+ * After awaiting ancestorKeyStrings(), check listener.isCurrent(generation)
+ * before calling record() to avoid updating a collection you have left.
+ * Call listener.stop() and await listener.drain() before closing storage.
  *
  * The caller must validate authorship and decide which successor to accept
  * if revisions conflict. The index assumes one successor per obsolete key.
