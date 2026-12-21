@@ -144,6 +144,10 @@ An arbitrary post claiming to replace another post is insufficient evidence of a
   `versionAccess(veritumRetriever)` to the versioning helpers. They follow
   local history by default. A missing root or continuation Cube makes the
   body unavailable, but its advertised key still counts as obsolete.
+* `directlyReferencedAncestorKeys(post)` reads exactly the REPLACES targets
+  present on the post, including duplicates. For distinct binary keys, use
+  `for await (const key of ancestorKeys(post, versionAccess(cockpit)))`.
+  This yields direct targets before looking up earlier versions.
 * Use `{ followReplacements: false }` for direct claims only. Otherwise
   discovery follows all locally available paths, skipping duplicates and
   cycles. `ancestorKeyStrings` collects advertised keys even for unavailable

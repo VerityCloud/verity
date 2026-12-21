@@ -93,7 +93,16 @@ export interface ReplacementOptions extends TraversalOptions {
   maxReplacements?: number;
 }
 
-/** Adapt a Cockpit or VeritumRetriever while preserving its retrieval context. */
+/**
+ * Use a Cockpit or VeritumRetriever as the data source for version lookups.
+ * Pass the result to any history helper, e.g. `ancestorKeys(post, versionAccess(cockpit))`.
+ * Prefer the active Identity's Cockpit when reading its encrypted posts.
+ *
+ * Local fragments can reveal further REPLACES links even when the complete
+ * Veritum is unavailable. Only complete Verita are returned as historical
+ * values. The remote loader is used only with `fetchRemotePredecessors: true`.
+ * For a custom domain model, implement {@link VersionAccess} directly.
+ */
 export function versionAccess(retriever: VeritumRetrievalInterface): VersionAccess<Veritable> {
   return {
     local: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key, { localOnly: true }),
@@ -103,28 +112,106 @@ export function versionAccess(retriever: VeritumRetrievalInterface): VersionAcce
     // a caller-facing historical value.
     loadLocalMetadata: async (key: CubeKey): Promise<VersionInfo | undefined> => {
       const partial: Veritable = await retriever.getVeritum(key, { localOnly: true, allowPartial: true });
-      return partial ? { key, predecessors: predecessorKeys(partial) } : undefined;
+      return partial ? { key, predecessors: directlyReferencedAncestorKeys(partial) } : undefined;
     },
     remote: (key: CubeKey): Promise<Veritable> => retriever.getVeritum(key),
   };
 }
 
 /**
- * Return every obsolete target in field order. Publishers should list the
- * immediate predecessor first, but readers cannot assume this.
+ * Read the REPLACES targets listed on this version, synchronously and
+ * without looking up any other version. Preserves field order and duplicates.
+ * A publisher can name several old versions directly, so the first entry
+ * is not guaranteed to be the immediate predecessor.
+ *
+ * If V3 names only V2 and V2 names V1, this returns only V2's key for V3.
+ * Use {@link ancestorKeys} to discover V1 through V2 as well.
  */
-export function predecessorKeys(value: VersionSource): readonly CubeKey[] {
+export function directlyReferencedAncestorKeys(value: VersionSource): readonly CubeKey[] {
   return "predecessors" in value ? value.predecessors :
     value.getRelationships(RelationshipType.REPLACES).map((rel: Relationship): CubeKey => rel.remoteKey);
 }
 
 /**
- * Yield complete historical bodies in discovery order at concurrency 1, or
- * as lookups finish at higher concurrency. Larger limits suit complete histories,
- * but each remote Veritum may require many Cube requests (see VersionOptions.concurrency).
- * Failed reads are treated as misses. Local metadata may still reveal older
- * versions, and failures on one branch do not prevent reading another.
- * Stopping iteration prevents further scheduling. Already started reads may finish.
+ * Stream the distinct binary keys this version replaces, excluding its own
+ * key. Direct targets are yielded in field order before any lookup. Continuing
+ * iteration follows links breadth first, one lookup at a time. Discovery order
+ * does not establish which version was published first.
+ *
+ * A referenced key counts even if its body is missing. Local metadata can
+ * reveal more links. An undefined lookup ends that path, while a thrown
+ * loader error propagates to the caller. By default all lookups are local.
+ * Set `fetchRemotePredecessors: true` to allow peer requests, or
+ * `followReplacements: false` to stop after the direct targets without reads.
+ *
+ * Use {@link ancestorKeyStrings} for repeated membership checks or
+ * {@link availableAncestors} when you need the actual historical values.
+ *
+ * @example
+ * // If a known key is named directly, no historical retrieval is needed.
+ * for await (const key of ancestorKeys(current, versionAccess(cockpit))) {
+ *   if (knownKeys.has(key.toString("hex"))) break;
+ * }
+ */
+export async function* ancestorKeys(
+  value: VersionSource, access: VersionAccess, options: TraversalOptions = {},
+): AsyncGenerator<CubeKey> {
+  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
+  const pending: CubeKey[] = [];
+  let current: VersionSource | undefined = value;
+
+  // Breadth-first traversal keeps other paths alive across gaps and cycles.
+  for (let next: number = 0; ; next++) {
+    if (current) {
+      for (const key of directlyReferencedAncestorKeys(current)) {
+        const id: string = keyVariants(key).keyString;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        pending.push(key);
+        yield key;
+      }
+    }
+    if (options.followReplacements === false || next === pending.length) return;
+    current = await loadClaims(pending[next], access, options);
+  }
+}
+
+/**
+ * Collect {@link ancestorKeys} into a set of canonical hexadecimal strings.
+ * This waits for traversal to finish. Use the generator instead if you can
+ * act on each key as it arrives or stop early. The set excludes the source
+ * and includes advertised keys whose historical bodies could not be loaded.
+ *
+ * @example
+ * const obsolete = await ancestorKeyStrings(current, versionAccess(cockpit));
+ * const remaining = savedKeys.filter(key => !obsolete.has(key));
+ */
+export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: TraversalOptions = {}): Promise<Set<string>> {
+  const keys: Set<string> = new Set();
+  for await (const key of ancestorKeys(value, access, options)) keys.add(keyVariants(key).keyString);
+  return keys;
+}
+
+/**
+ * Stream complete historical values, excluding the starting version.
+ * Each key is looked up at most once for a full value. Missing or failed
+ * reads are skipped. Local fragments can still lead to older versions,
+ * but are never yielded. Use {@link ancestorKeys} if missing keys matter.
+ *
+ * By default, reads are local, sequential and breadth first. Set
+ * `followReplacements: false` to load only explicitly named versions.
+ * With concurrency above 1, results arrive in completion order. Breaking
+ * the loop stops new lookups. Already started reads may finish.
+ *
+ * @example
+ * // Populate a history selector as versions arrive. Concurrent remote
+ * // reads of large Verita can generate substantial network traffic.
+ * const access = versionAccess(cockpit);
+ * for await (const version of availableAncestors(current, access, {
+ *   fetchRemotePredecessors: true, concurrency: 10,
+ * })) {
+ *   addToSelector(version);
+ * }
  */
 export async function* availableAncestors<T extends VersionSource>(
   value: VersionSource, access: VersionAccess<T>, options: VersionOptions = {},
@@ -174,7 +261,7 @@ export async function* availableAncestors<T extends VersionSource>(
 
   /** Queue direct targets in field order for breadth-first sequential reads. */
   function enqueue(source: VersionSource): void {
-    for (const key of predecessorKeys(source)) {
+    for (const key of directlyReferencedAncestorKeys(source)) {
       const id: string = keyVariants(key).keyString;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -205,14 +292,17 @@ export async function* availableAncestors<T extends VersionSource>(
   }
 }
 
-/** Collect canonical keys for batch filtering and incremental replacement. */
-export async function ancestorKeyStrings(value: VersionSource, access: VersionAccess, options: TraversalOptions = {}): Promise<Set<string>> {
-  const keys: Set<string> = new Set();
-  for await (const key of ancestorKeys(value, access, options)) keys.add(keyVariants(key).keyString);
-  return keys;
-}
-
-/** Directional match. An old version cannot fulfil a requirement for a newer one. */
+/**
+ * Check whether candidate equals required or declares it obsolete, directly
+ * or through reachable REPLACES links. Both arguments accept a version,
+ * binary key or hexadecimal key. Equal keys match without retrieval.
+ *
+ * For a bare candidate key, the candidate's claims must first be loaded.
+ * A direct match needs no lookup of the required version. A false result
+ * can mean that a connecting version was unavailable under the chosen
+ * retrieval policy. If V2 replaces V1, V2 satisfies V1, but V1 cannot
+ * satisfy V2. Verify the publisher separately before trusting the claims.
+ */
 export async function isSameOrSuccessor(
   candidate: VersionReference, required: VersionReference, access: VersionAccess, options: TraversalOptions = {},
 ): Promise<boolean> {
@@ -228,7 +318,41 @@ export async function isSameOrSuccessor(
   return false;
 }
 
-/** Put the supplied predecessor first, then copy claims until the field budget is exhausted. */
+/**
+ * Build the REPLACES relationships to include when publishing a new revision.
+ * Pass the version being edited, its binary key or its hexadecimal key.
+ * The first relationship always names that version, even if it cannot be
+ * retrieved. Remaining slots copy distinct older targets in discovery order.
+ *
+ * `maxReplacements` includes the first link and defaults to ten. Set it to
+ * 1 to avoid historical lookups entirely. With `followReplacements: false`,
+ * the previous version's own explicit targets can still fill remaining slots.
+ * A bare key may require loading that version to read its targets. Lookups
+ * are local unless `fetchRemotePredecessors` is enabled.
+ *
+ * This helper only builds relationships. The caller publishes the edited
+ * content and manages which versions appear in the author's post list.
+ * To preserve claims while serialising the same version, use
+ * {@link inheritedReplacementRelationships} instead.
+ *
+ * @example
+ * // Editing V2, which names V1, produces links to V2 and V1 in that order.
+ * const links = await replacementRelationships(v2, versionAccess(cockpit), {
+ *   maxReplacements: 2,
+ * });
+ * const v3 = await cockpit.publishVeritum({
+ *   fields: [
+ *     VerityField.Application("MYAPP"),
+ *     ...VerityField.FromRelationships(links),
+ *     VerityField.Payload(editedText),
+ *   ],
+ * });
+ *
+ * @remarks Currently used by applications such as VerityDS. Within the
+ * Verity library itself only tests call this helper.
+ * @todo Add a Cockpit operation for publishing a new version of an existing
+ * Veritum and use this helper to build its REPLACES relationships.
+ */
 export async function replacementRelationships(
   previous: VersionReference, access: VersionAccess, options: ReplacementOptions = {},
 ): Promise<Relationship[]> {
@@ -242,7 +366,16 @@ export async function replacementRelationships(
   return result;
 }
 
-/** Copy distinct claims in discovery order without replacing the source itself. */
+/**
+ * Copy the source's REPLACES claims without adding a link to the source.
+ * Use this when serialising an existing version. If V2 names V1, copying
+ * V2's claims produces a link to V1 alone. Publishing V3 from V2 with
+ * {@link replacementRelationships} would instead name V2 first.
+ *
+ * Distinct targets are copied in {@link ancestorKeys} order until
+ * `maxReplacements` is reached. Set `followReplacements: false` to preserve
+ * only claims explicitly present on the source, without any lookups.
+ */
 export async function inheritedReplacementRelationships(
   source: VersionSource, access: VersionAccess, options: ReplacementOptions = {},
 ): Promise<Relationship[]> {
@@ -255,7 +388,13 @@ export async function inheritedReplacementRelationships(
   return links;
 }
 
-/** Resolve a saved key through a linear successor map, stopping at cycles. */
+/**
+ * Resolve a saved key through a caller-supplied map from each obsolete key
+ * to its successor. Returns the original key when no successor is known.
+ * A cycle stops at the first repeated key. No versions are fetched and no
+ * timestamps are compared. Use {@link VeritableVersionIndex.latest} when
+ * the index already manages the successor map for you.
+ */
 export function latestVersionKey(key: string, successors: ReadonlyMap<string, string>): string {
   const seen: Set<string> = new Set();
   while (successors.has(key) && !seen.has(key)) {
@@ -266,8 +405,14 @@ export function latestVersionKey(key: string, successors: ReadonlyMap<string, st
 }
 
 /**
- * One collection of trusted posts. The caller admits only authoritative claims
- * with a single successor per predecessor. Historical keys need not be posts.
+ * Track the currently visible models in one trusted collection, even when
+ * older versions arrive after their successors. Use a separate index per
+ * collection and rebuild it when the authoritative set of posts changes.
+ *
+ * The caller must validate authorship and decide which successor to accept
+ * if revisions conflict. The index assumes one successor per obsolete key.
+ * Use `add` for Veritables or `record` for models whose ancestry you have
+ * already resolved. An ancestor need never have been visible as a post.
  */
 export class VeritableVersionIndex<T = Veritable> {
   private readonly successors: Map<string, string> = new Map();
@@ -282,8 +427,11 @@ export class VeritableVersionIndex<T = Veritable> {
   /** A key may already be obsolete before its model arrives. */
   isReplaced(key: string): boolean { return this.successors.has(key); }
 
-  /** Apply resolved ancestry synchronously after the caller checks its current visit.
-   * Return true only for a newly visible version. Preserve existing models on duplicates.
+  /**
+   * Apply canonical ancestor key strings synchronously, removing obsolete
+   * models from current. Returns true only for a newly visible model.
+   * Recording the same key again preserves its model but still applies
+   * newly discovered ancestry, so previously missing links can retire posts.
    */
   record(key: string, model: T, ancestors: Iterable<string>): boolean {
     const latest: string = this.latest(key);
@@ -297,7 +445,12 @@ export class VeritableVersionIndex<T = Veritable> {
     return true;
   }
 
-  /** Convenience for callers consuming Veritables directly. */
+  /**
+   * Resolve the Veritable's ancestor keys and record it in one operation.
+   * Returns true if the value became newly visible. If the collection may
+   * change during retrieval, await ancestorKeyStrings() yourself, check that
+   * the collection is still active, then call record() synchronously.
+   */
   async add(value: T & Veritable, access: VersionAccess, options: TraversalOptions = {}): Promise<boolean> {
     return this.record(await value.getKeyString(), value, await ancestorKeyStrings(value, access, options));
   }
@@ -324,32 +477,6 @@ async function referenceKey(value: VersionReference): Promise<CubeKey> {
 function loadClaims(key: CubeKey, access: VersionAccess, options: TraversalOptions): Promise<VersionSource | undefined> {
   if (options.fetchRemotePredecessors && access.remote) return access.remote(key);
   return access.loadLocalMetadata ? access.loadLocalMetadata(key) : access.local(key);
-}
-
-/**
- * Yield each advertised key once, optionally following indirect links. Visit direct claims before loading
- * any bodies so membership checks work even when historical content is missing.
- * Discovery order carries no chronological guarantee.
- */
-async function* ancestorKeys(value: VersionSource, access: VersionAccess, options: TraversalOptions): AsyncGenerator<CubeKey> {
-  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
-  const pending: CubeKey[] = [];
-  let current: VersionSource | undefined = value;
-
-  // Breadth-first traversal keeps other paths alive across gaps and cycles.
-  for (let next: number = 0; ; next++) {
-    if (current) {
-      for (const key of predecessorKeys(current)) {
-        const id: string = keyVariants(key).keyString;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        pending.push(key);
-        yield key;
-      }
-    }
-    if (options.followReplacements === false || next === pending.length) return;
-    current = await loadClaims(pending[next], access, options);
-  }
 }
 
 /** Validate the field budget before making any retrieval requests. */
