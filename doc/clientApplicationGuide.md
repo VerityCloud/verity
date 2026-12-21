@@ -265,28 +265,6 @@ Standard relationship types are defined in `doc/cci.md`.
 Application-specific relationship codes are 128 and above and should be used
 when the standard types do not express the intended semantics.
 
-### Reading version history
-
-Use `availableAncestors()` from `cci/cube/versioning` to follow `REPLACES`
-relationships. By default it reads local bodies lazily in discovery order.
-For a history picker, opt into concurrent retrieval and add each option as
-soon as its body arrives.
-
-```ts
-const access = versionAccess(cockpit);
-for await (const previous of availableAncestors(current, access, {
-  concurrent: true,
-  fetchRemotePredecessors: true,
-})) {
-  addVersionOption(previous);
-}
-```
-
-Concurrency and network access are independent. Omit
-`fetchRemotePredecessors` to stay local. Completion order depends on peer
-latency, so use version keys to identify entries. Breaking out of the loop
-stops further traversal. Requests already started for siblings may finish.
-
 ## Retrieval and relationship resolution
 
 Verity should be retrieved through a `Cockpit`.
