@@ -11,7 +11,7 @@
  * their key.
  */
 
-import { mergeAsyncGenerators, type MergedAsyncGenerator } from "../../core/helpers/asyncGenerators";
+import { DeferredPromise } from "../../core/helpers/promises";
 import type { VeritumRetrievalInterface } from "../veritum/veritumRetriever";
 import { cciConstants } from "../cciDefinitions";
 import { Buffer } from "buffer";
@@ -106,8 +106,18 @@ export interface VersionOptions {
   followReplacements?: boolean;
   /** Permit network requests for missing predecessors. Defaults to false. */
   fetchRemotePredecessors?: boolean;
-  /** Let availableAncestors yield independent bodies in completion order. Defaults to false. */
-  concurrent?: boolean;
+  /**
+   * Maximum simultaneous predecessor lookups per availableAncestors() call.
+   * Defaults to 1 for lazy sequential retrieval. Accepts a positive safe integer
+   * or Infinity for unrestricted concurrency. This does not limit history depth.
+   *
+   * For a complete history or more than the first one or two predecessors,
+   * consider 10 to match the recommended maximum number of REPLACES relationships
+   * per Veritum. With fetchRemotePredecessors enabled, concurrent retrieval of
+   * old versions can cause significant unexpected network load, especially for
+   * large Verita whose bodies each require many Cube requests.
+   */
+  concurrency?: number;
 }
 
 /** Publication policy. The field count does not limit membership checks. */
@@ -163,84 +173,77 @@ export async function inheritedReplacementRelationships(
 }
 
 /**
- * Read independent branches concurrently. Only complete bodies reach the caller.
- * A local fragment can still reveal predecessors when the body is unavailable.
- */
-async function* concurrentAncestors<T extends VersionSource>(
-  value: VersionSource, read: VersionLoader<T>, metadata: VersionLoader<VersionInfo> | undefined,
-  follow: boolean,
-): AsyncGenerator<T> {
-  // Mark keys at scheduling time. Two concurrent branches may name the same
-  // ancestor before either request completes, or point back to the root.
-  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
-  const pending: MergedAsyncGenerator<{ body?: T, source: VersionSource }> = mergeAsyncGenerators();
-
-  /** Resolve one key and keep traversal metadata separate from displayable data. */
-  async function* lookup(key: CubeKey): AsyncGenerator<{ body?: T, source: VersionSource }> {
-    const body: T | undefined = await read(key);
-    if (body) yield { body, source: body };
-    else if (follow && metadata) {
-      // Inspect a local fragment only when its links can extend the search.
-      const fragment: VersionInfo | undefined = await metadata(key);
-      if (fragment) yield { source: fragment };
-    }
-  }
-
-  /** Add each unseen target to the running stream without waiting for siblings. */
-  function schedule(source: VersionSource): void {
-    for (const key of predecessorKeys(source)) {
-      const id: string = keyVariants(key).keyString;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      pending.addInputGenerator(lookup(key));
-    }
-  }
-
-  // Yield before expanding the next branch. A reader stopping at a particular
-  // version should not initiate another generation of requests for its parents.
-  schedule(value);
-  for await (const { body, source } of pending) {
-    if (body) yield body;
-    if (follow) schedule(source);
-  }
-}
-
-/**
- * Yield historical bodies in discovery order by default. Concurrent readers
- * receive each available body as it arrives, with no chronological guarantee.
- * Remote access requires a separate explicit opt-in in either mode.
+ * Yield complete historical bodies in discovery order at concurrency 1, or
+ * as lookups finish at higher concurrency. Larger limits suit complete histories,
+ * but each remote Veritum may require many Cube requests (see VersionOptions.concurrency).
+ * Stopping iteration prevents further scheduling. Already started reads may finish.
  */
 export async function* availableAncestors<T extends VersionSource>(
   value: VersionSource, access: VersionAccess<T>, options: VersionOptions = {},
 ): AsyncGenerator<T> {
-  // Decide where to read independently of how many branches can be active.
-  const bodyLoader: VersionLoader<T> = options.fetchRemotePredecessors && access.remote
-    ? access.remote
-    : access.local;
-  if (options.concurrent) {
-    yield* concurrentAncestors(value, bodyLoader, access.loadLocalMetadata, options.followReplacements !== false);
-    return;
+  // Validate before touching storage. Permission to contact peers is independent
+  // of the number of lookups that can run together.
+  const limit: number = options.concurrency ?? 1;
+  if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) {
+    throw new RangeError("Expected a positive integer concurrency or Infinity");
+  }
+  const read: VersionLoader<T> = options.fetchRemotePredecessors && access.remote
+    ? access.remote : access.local;
+  const follow: boolean = options.followReplacements !== false;
+
+  // Reserve each key when discovered so cycles and overlapping branches cannot
+  // create duplicate work, even while the first request is still in flight.
+  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
+  const pending: CubeKey[] = [];
+  let next: number = 0;
+  /** Queue direct targets in field order for breadth-first sequential reads. */
+  function enqueue(source: VersionSource): void {
+    for (const key of predecessorKeys(source)) {
+      const id: string = keyVariants(key).keyString;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      pending.push(key);
+    }
   }
 
-  // Recursive discovery revisits a yielded key to examine its links. Reuse the
-  // complete model already fetched for the caller, or inspect its first Cube if
-  // that model could not be reconstructed from the available continuations.
-  const pending: Map<string, T | undefined> = new Map();
-  const consume = async (key: CubeKey): Promise<VersionSource | undefined> => {
-    const id: string = keyVariants(key).keyString;
-    if (pending.has(id)) {
-      const body: T | undefined = pending.get(id);
-      pending.delete(id);
-      if (body) return body;
+  // Record completions in arrival order, including misses and failures. Observe
+  // every rejection even if the caller stops while another request is pending.
+  type Result = { body?: T, fragment?: VersionInfo } | { error: unknown };
+  const ready: Result[] = [];
+  let wake: DeferredPromise<void> = new DeferredPromise();
+  let outstanding: number = 0;
+  /** Keep the same slot while checking an incomplete body's local metadata. */
+  async function lookup(key: CubeKey): Promise<void> {
+    try {
+      const body: T | undefined = await read(key);
+      const fragment: VersionInfo | undefined = !body && follow
+        ? await access.loadLocalMetadata?.(key) : undefined;
+      ready.push({ body, fragment });
+    } catch (error) {
+      ready.push({ error });
     }
-    return access.loadLocalMetadata?.(key);
-  };
-  const discoveryAccess: VersionAccess = { local: consume, remote: consume };
-  for await (const key of ancestorKeys(value, discoveryAccess, options)) {
-    const id: string = keyVariants(key).keyString;
-    const body: T | undefined = await bodyLoader(key);
-    pending.set(id, body);
-    if (body) yield body;
+    wake.resolve();
+  }
+
+  // Count buffered completions against the limit. A paused consumer cannot
+  // trigger more network traffic or accumulate the rest of the history.
+  enqueue(value);
+  while (next < pending.length || outstanding > 0) {
+    while (next < pending.length && outstanding < limit) {
+      outstanding++;
+      void lookup(pending[next++]);
+    }
+    if (!ready.length) await wake.promise;
+    const result: Result = ready.shift()!;
+    if (!ready.length) wake = new DeferredPromise();
+    outstanding--;
+
+    // Yield before refilling the slot. With the default limit a caller can
+    // take one version and stop without ever starting a second retrieval.
+    if ("error" in result) throw result.error;
+    if (result.body) yield result.body;
+    const source: VersionSource | undefined = result.body ?? result.fragment;
+    if (follow && source) enqueue(source);
   }
 }
 
