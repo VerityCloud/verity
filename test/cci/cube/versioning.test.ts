@@ -1,3 +1,4 @@
+import { DeferredPromise } from "../../../src/core/helpers/promises";
 import { beforeAll, describe, expect, it } from "vitest";
 import sodium from "libsodium-wrappers-sumo";
 import type { CubeKey } from "../../../src/core/cube/coreCube.definitions";
@@ -7,13 +8,15 @@ import { Relationship, RelationshipType } from "../../../src/cci/cube/relationsh
 import { inheritedReplacementRelationships, availableAncestors, ancestorKeyStrings, isSameOrSuccessor, replacementRelationships,
   VeritableVersionIndex, type VersionInfo, type VersionLoader, type VersionAccess, type VersionSource } from "../../../src/cci/cube/versioning";
 
+/** A local store without historical bodies. */
+const missing: VersionLoader = async (): Promise<undefined> => undefined;
+
 interface NamedVersion extends VersionInfo {
   readonly title: string;
 }
 
 describe("Veritable histories", (): void => {
   let first: Cube, middle: Cube, last: Cube;
-  const missing: VersionLoader = async (): Promise<undefined> => undefined;
 
   beforeAll(async (): Promise<void> => {
     await sodium.ready;
@@ -154,6 +157,83 @@ describe("Unordered replacement claims", () => {
   /** Resolve the single-link history by key, independent of object identity. */
   const load: VersionLoader = async (key: CubeKey): Promise<VersionInfo | undefined> =>
     history.find((version: VersionInfo): boolean => version.key.equals(key));
+
+  /**
+   * D advertises C before B. The peer holding C stalls, while B and its
+   * predecessor A are ready. Both must reach the reader before C is released.
+   * Waiting for the first peer or the entire first level would freeze history.
+   */
+  it("streams a fast branch and its ancestors past a pending sibling", async (): Promise<void> => {
+    const source: VersionInfo = { key: d, predecessors: [c, b] };
+    const delayed: DeferredPromise<VersionInfo> = new DeferredPromise();
+    const requests: CubeKey[] = [];
+    const remote: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
+      requests.push(key);
+      return key.equals(c) ? delayed.promise : load(key);
+    };
+
+    // Keep C blocked across both reads. Recording requests also detects a
+    // second lookup of B when C eventually reveals its own predecessor.
+    const stream: AsyncGenerator<VersionSource> = availableAncestors(source, { local: missing, remote },
+      { concurrent: true, fetchRemotePredecessors: true });
+    try {
+      expect((await stream.next()).value).toBe(history[1]);
+      expect((await stream.next()).value).toBe(history[0]);
+      expect(requests).toEqual([c, b, a]);
+    } finally {
+      delayed.resolve(history[2]);
+    }
+    expect((await stream.next()).value).toBe(history[2]);
+    expect((await stream.next()).done).toBe(true);
+    expect(requests).toEqual([c, b, a]);
+  });
+
+  /**
+   * Two distinct key buffers name B and B links back to D. Neither the cycle
+   * nor the duplicate should start another lookup. With direct-only reads A
+   * stays untouched, and concurrent local reads must never contact peers.
+   */
+  it.each([true, false])("deduplicates concurrent local reads with followReplacements=%s", async (follow: boolean) => {
+    const source: VersionInfo = { key: d, predecessors: [b, Buffer.from(b) as CubeKey] };
+    const requests: CubeKey[] = [];
+    const access: VersionAccess = {
+      local: async (key: CubeKey): Promise<VersionSource | undefined> => {
+        requests.push(key);
+        if (key.equals(b)) return { key: b, predecessors: [d, a] };
+        return load(key);
+      },
+      remote: async (): Promise<never> => { throw new Error("unexpected remote request"); },
+    };
+
+    // Compare both outputs and calls. Filtering duplicates only after the
+    // request completes would hide unnecessary reads from an output-only test.
+    const keys: CubeKey[] = [];
+    for await (const body of availableAncestors(source, access, { concurrent: true, followReplacements: follow })) {
+      if ("predecessors" in body) keys.push(body.key);
+    }
+    expect(keys).toEqual(follow ? [b, a] : [b]);
+    expect(requests).toEqual(keys);
+  });
+
+  /**
+   * A reader takes just the first option from D's history. By default C must
+   * appear first and B must remain unread, even with remote access enabled.
+   * Speculative requests here would change the cost of existing lazy readers.
+   */
+  it("keeps sequential discovery lazy by default", async (): Promise<void> => {
+    const requests: CubeKey[] = [];
+    const remote: VersionLoader = async (key: CubeKey): Promise<VersionSource | undefined> => {
+      requests.push(key);
+      return load(key);
+    };
+    // Stop at the first result to distinguish lazy reads from ordered buffering.
+    for await (const body of availableAncestors({ key: d, predecessors: [c, b] },
+      { local: missing, remote }, { fetchRemotePredecessors: true })) {
+      expect(body).toBe(history[2]);
+      break;
+    }
+    expect(requests).toEqual([c]);
+  });
 
   /**
    * B replaces A and C replaces B. D can list B before C, name C and A while omitting B, or
@@ -348,7 +428,7 @@ describe("Unordered replacement claims", () => {
    * receive its richer NamedVersion values from `local`; the smaller metadata projection
    * is only a traversal input and must never be yielded as a historical body.
    */
-  it("follows replacement links from a locally stored first Cube when the full Veritum is missing", async () => {
+  it.each([false, true])("follows incomplete Verita without yielding fragments with concurrent=%s", async (concurrent: boolean) => {
     // Represent local storage where C's complete Veritum cannot be reconstructed, but its
     // leading Cube still provides the REPLACES relationship needed to continue the search.
     const source: VersionInfo = { key: d, predecessors: [c] };
@@ -372,7 +452,7 @@ describe("Unordered replacement claims", () => {
     // C's minimal metadata reveals B, but only the caller-facing NamedVersion records
     // for B and A are yielded, retaining fields the editor needs to display history.
     const bodies: NamedVersion[] = [];
-    for await (const body of availableAncestors(source, access)) bodies.push(body);
+    for await (const body of availableAncestors(source, access, { concurrent })) bodies.push(body);
     expect(bodies).toEqual([
       { key: b, predecessors: [a], title: "Version B" },
       { key: a, predecessors: [], title: "Version A" },
