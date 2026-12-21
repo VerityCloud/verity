@@ -176,6 +176,8 @@ export async function inheritedReplacementRelationships(
  * Yield complete historical bodies in discovery order at concurrency 1, or
  * as lookups finish at higher concurrency. Larger limits suit complete histories,
  * but each remote Veritum may require many Cube requests (see VersionOptions.concurrency).
+ * Failed reads are treated as misses. Local metadata may still reveal older
+ * versions, and failures on one branch do not prevent reading another.
  * Stopping iteration prevents further scheduling. Already started reads may finish.
  */
 export async function* availableAncestors<T extends VersionSource>(
@@ -208,20 +210,30 @@ export async function* availableAncestors<T extends VersionSource>(
 
   // Record completions in arrival order, including misses and failures. Observe
   // every rejection even if the caller stops while another request is pending.
-  type Result = { body?: T, fragment?: VersionInfo } | { error: unknown };
+  type Result = { body?: T, fragment?: VersionInfo };
   const ready: Result[] = [];
   let wake: DeferredPromise<void> = new DeferredPromise();
   let outstanding: number = 0;
+
+  /** Treat both synchronous loader errors and rejected reads as unavailable data. */
+  async function tryRead<V extends VersionSource>(load: VersionLoader<V>, key: CubeKey): Promise<V | undefined> {
+    try {
+      return await load.call(access, key);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Keep the same slot while checking an incomplete body's local metadata. */
   async function lookup(key: CubeKey): Promise<void> {
-    try {
-      const body: T | undefined = await read(key);
-      const fragment: VersionInfo | undefined = !body && follow
-        ? await access.loadLocalMetadata?.(key) : undefined;
-      ready.push({ body, fragment });
-    } catch (error) {
-      ready.push({ error });
-    }
+    // A failed full read can still leave usable links in a local fragment.
+    const body: T | undefined = await tryRead(read, key);
+    const fragment: VersionInfo | undefined = !body && follow && access.loadLocalMetadata
+      ? await tryRead(access.loadLocalMetadata, key) : undefined;
+
+    // Even a complete miss must wake the reader and release its slot so
+    // queued versions can be fetched or the stream can finish.
+    ready.push({ body, fragment });
     wake.resolve();
   }
 
@@ -240,7 +252,6 @@ export async function* availableAncestors<T extends VersionSource>(
 
     // Yield before refilling the slot. With the default limit a caller can
     // take one version and stop without ever starting a second retrieval.
-    if ("error" in result) throw result.error;
     if (result.body) yield result.body;
     const source: VersionSource | undefined = result.body ?? result.fragment;
     if (follow && source) enqueue(source);
