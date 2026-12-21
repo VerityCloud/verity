@@ -51,6 +51,30 @@ describe("Veritable histories", (): void => {
   });
 
   /**
+   * An adapter method may depend on its own store. Both key-based comparisons
+   * and publication must preserve the receiver when resolving a bare key.
+   */
+  it("keeps the adapter as the receiver for claim lookups", async (): Promise<void> => {
+    const access: VersionAccess<Cube> & { stored: Cube } = {
+      stored: middle,
+      async local(): Promise<Cube> { return this.stored; },
+      async remote(): Promise<Cube> { return this.stored; },
+      async loadLocalMetadata(): Promise<VersionInfo> {
+        return { key: await this.stored.getKey(), predecessors: [await first.getKey()] };
+      },
+    };
+
+    // Exercise local metadata, explicit remote access and the local body fallback.
+    const key: CubeKey = await middle.getKey();
+    expect(await isSameOrSuccessor(key, first, access)).toBe(true);
+    expect(await isSameOrSuccessor(key, first, access, { fetchRemotePredecessors: true })).toBe(true);
+    delete access.loadLocalMetadata;
+    const links: Relationship[] = await replacementRelationships(key, access, { maxReplacements: 2 });
+    expect(links.map((link: Relationship): string => link.remoteKeyString))
+      .toEqual([await middle.getKeyString(), await first.getKeyString()]);
+  });
+
+  /**
    * The index receives V1 and a V3 naming only V2. With V2 missing, both posts must remain
    * current. Once V2 is stored locally, revisiting V3 should retire V1 without contacting
    * peers.
