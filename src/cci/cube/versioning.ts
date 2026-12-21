@@ -11,6 +11,7 @@
  * their key.
  */
 
+import { mergeAsyncGenerators, type MergedAsyncGenerator } from "../../core/helpers/asyncGenerators";
 import type { VeritumRetrievalInterface } from "../veritum/veritumRetriever";
 import { cciConstants } from "../cciDefinitions";
 import { Buffer } from "buffer";
@@ -105,6 +106,8 @@ export interface VersionOptions {
   followReplacements?: boolean;
   /** Permit network requests for missing predecessors. Defaults to false. */
   fetchRemotePredecessors?: boolean;
+  /** Let availableAncestors yield independent bodies in completion order. Defaults to false. */
+  concurrent?: boolean;
 }
 
 /** Publication policy. The field count does not limit membership checks. */
@@ -160,12 +163,65 @@ export async function inheritedReplacementRelationships(
 }
 
 /**
- * Fetch explicitly requested historical bodies lazily in discovery order.
- * Inspect local bodies for further links unless the caller requests direct claims only.
+ * Read independent branches concurrently. Only complete bodies reach the caller.
+ * A local fragment can still reveal predecessors when the body is unavailable.
+ */
+async function* concurrentAncestors<T extends VersionSource>(
+  value: VersionSource, read: VersionLoader<T>, metadata: VersionLoader<VersionInfo> | undefined,
+  follow: boolean,
+): AsyncGenerator<T> {
+  // Mark keys at scheduling time. Two concurrent branches may name the same
+  // ancestor before either request completes, or point back to the root.
+  const seen: Set<string> = new Set([keyVariants(await referenceKey(value)).keyString]);
+  const pending: MergedAsyncGenerator<{ body?: T, source: VersionSource }> = mergeAsyncGenerators();
+
+  /** Resolve one key and keep traversal metadata separate from displayable data. */
+  async function* lookup(key: CubeKey): AsyncGenerator<{ body?: T, source: VersionSource }> {
+    const body: T | undefined = await read(key);
+    if (body) yield { body, source: body };
+    else if (follow && metadata) {
+      // Inspect a local fragment only when its links can extend the search.
+      const fragment: VersionInfo | undefined = await metadata(key);
+      if (fragment) yield { source: fragment };
+    }
+  }
+
+  /** Add each unseen target to the running stream without waiting for siblings. */
+  function schedule(source: VersionSource): void {
+    for (const key of predecessorKeys(source)) {
+      const id: string = keyVariants(key).keyString;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      pending.addInputGenerator(lookup(key));
+    }
+  }
+
+  // Yield before expanding the next branch. A reader stopping at a particular
+  // version should not initiate another generation of requests for its parents.
+  schedule(value);
+  for await (const { body, source } of pending) {
+    if (body) yield body;
+    if (follow) schedule(source);
+  }
+}
+
+/**
+ * Yield historical bodies in discovery order by default. Concurrent readers
+ * receive each available body as it arrives, with no chronological guarantee.
+ * Remote access requires a separate explicit opt-in in either mode.
  */
 export async function* availableAncestors<T extends VersionSource>(
   value: VersionSource, access: VersionAccess<T>, options: VersionOptions = {},
 ): AsyncGenerator<T> {
+  // Decide where to read independently of how many branches can be active.
+  const bodyLoader: VersionLoader<T> = options.fetchRemotePredecessors && access.remote
+    ? access.remote
+    : access.local;
+  if (options.concurrent) {
+    yield* concurrentAncestors(value, bodyLoader, access.loadLocalMetadata, options.followReplacements !== false);
+    return;
+  }
+
   // Recursive discovery revisits a yielded key to examine its links. Reuse the
   // complete model already fetched for the caller, or inspect its first Cube if
   // that model could not be reconstructed from the available continuations.
@@ -180,9 +236,6 @@ export async function* availableAncestors<T extends VersionSource>(
     return access.loadLocalMetadata?.(key);
   };
   const discoveryAccess: VersionAccess = { local: consume, remote: consume };
-  const bodyLoader: VersionLoader<T> = options.fetchRemotePredecessors && access.remote
-    ? access.remote
-    : access.local;
   for await (const key of ancestorKeys(value, discoveryAccess, options)) {
     const id: string = keyVariants(key).keyString;
     const body: T | undefined = await bodyLoader(key);
