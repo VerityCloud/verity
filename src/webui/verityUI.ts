@@ -193,13 +193,21 @@ interface BuildInfo {
 
 declare const __VERITY_BUILD_INFO__: BuildInfo;
 
+/** Formats application and Verity build metadata for the page footer. */
 function getBuildInfoText(): string {
   const info = typeof __VERITY_BUILD_INFO__ === 'undefined' ? {} : __VERITY_BUILD_INFO__;
   const parts: string[] = [];
-  const shortCommit = (commit: string) => commit.slice(0, 7);
-  if (info.appName) parts.push(`${info.appName}${info.appVersion ? ` ${info.appVersion}` : ''}`);
-  if (info.appCommit) parts.push(`commit ${shortCommit(info.appCommit)}`);
-  if (info.verityVersion) parts.push(`using Verity version ${info.verityVersion}`);
-  if (info.verityCommit) parts.push(`commit ${shortCommit(info.verityCommit)}`);
+  const shortCommit: (commit: string) => string = (commit: string): string => commit.slice(0, 7);
+  const appParts: string[] = [];
+  const verityParts: string[] = [];
+
+  if (info.appName) appParts.push(`${info.appName}${info.appVersion ? ` ${info.appVersion}` : ''}`);
+  if (info.appCommit) appParts.push(`commit ${shortCommit(info.appCommit)}`);
+  if (appParts.length > 0) parts.push(appParts.join(', '));
+
+  if (info.verityVersion) verityParts.push(`using Verity version ${info.verityVersion}`);
+  if (info.verityCommit) verityParts.push(`commit ${shortCommit(info.verityCommit)}`);
+  if (verityParts.length > 0) parts.push(verityParts.join(', '));
+
   return parts.join(' · ');
 }
