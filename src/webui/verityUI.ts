@@ -41,6 +41,8 @@ export interface VerityUiOptions {
 };
 
 export interface VerityOptions extends VerityNodeOptions, VerityUiOptions, IdentityOptions, IdentityPersistenceOptions {
+  /** Show application and Verity build versions in the page footer. @default true */
+  showBuildInfo?: boolean;
   /**
    * Whether or not to animate Vera while starting up
    * @default true
@@ -70,6 +72,7 @@ export class VerityUI implements ControllerContext {
     // set default options
     options.startupAnimation ??= true;
     options.disableIdentity ??= false;
+    options.showBuildInfo ??= true;
 
     // Initiate startup animation (unless disabled)
     const vera = new VeraAnimationController();
@@ -125,6 +128,13 @@ export class VerityUI implements ControllerContext {
     await Promise.all([ui.identityController.ready, initialViewPromise]);
 
     // All done, now update the DOM and stop the startup animation
+    const buildInfo = document.getElementById('verityBuildInfo');
+    if (buildInfo) {
+      buildInfo.hidden = !options.showBuildInfo;
+      if (options.showBuildInfo) {
+        buildInfo.textContent = getBuildInfoText();
+      }
+    }
     ui.nav.navigationView.show();  // display navbar items
     if (!options.disableIdentity) {
       ui.identityController.loginStatusView.show();  // display Identity status (only if enabled)
@@ -171,4 +181,25 @@ export class VerityUI implements ControllerContext {
   shutdown() {
     this.node.shutdown();
   }
+}
+
+interface BuildInfo {
+  appName?: string;
+  appVersion?: string;
+  appCommit?: string;
+  verityVersion?: string;
+  verityCommit?: string;
+}
+
+declare const __VERITY_BUILD_INFO__: BuildInfo;
+
+function getBuildInfoText(): string {
+  const info = typeof __VERITY_BUILD_INFO__ === 'undefined' ? {} : __VERITY_BUILD_INFO__;
+  const parts: string[] = [];
+  if (info.appName) parts.push(`${info.appName}${info.appVersion ? ` ${info.appVersion}` : ''}`);
+  if (info.appCommit) parts.push(`build ${info.appCommit}`);
+  if (info.verityVersion) {
+    parts.push(`using Verity version ${info.verityVersion}${info.verityCommit ? ` (${info.verityCommit})` : ''}`);
+  }
+  return parts.join(' · ');
 }

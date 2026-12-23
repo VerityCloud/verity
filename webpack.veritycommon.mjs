@@ -1,18 +1,39 @@
 import { commonConfig } from './webpack.base.mjs'
 import CopyWebpackPlugin from 'copy-webpack-plugin';
 import path from 'path';
+import fs from 'node:fs';
+import webpack from 'webpack';
+import { execFileSync } from 'node:child_process';
 
 // exported for application sub-projects only
 export function frontendConfig(basepath, libpath = undefined) {
+  basepath = path.resolve(basepath);
   libpath ??= path.dirname(new URL(import.meta.url).pathname);
+  libpath = path.resolve(libpath);
 
   // for demo projects directly in the Verity lib repo the path for static src is different
   let staticpath;
   if (libpath === basepath) staticpath = libpath + "/src/";
   else staticpath = libpath;
 
+  const readPackage = (root) => JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const gitCommit = (root) => {
+    try { return execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); }
+    catch { return undefined; }
+  };
+  const appPackage = readPackage(basepath);
+  const verityPackage = readPackage(libpath);
+  const buildInfo = {
+    appName: appPackage.name,
+    appVersion: appPackage.version,
+    appCommit: gitCommit(basepath),
+    verityVersion: basepath === libpath ? undefined : verityPackage.version,
+    verityCommit: basepath === libpath ? undefined : gitCommit(libpath),
+  };
+
   const ret = {
     ...commonConfig,
+    plugins: [...commonConfig.plugins],
     resolve: {
       // add an alias for @veritycloud/verity;
       // this is to make it work for environments in which the full uncompiled
@@ -35,6 +56,7 @@ export function frontendConfig(basepath, libpath = undefined) {
 
   }
   ret.plugins.push(
+    new webpack.DefinePlugin({ __VERITY_BUILD_INFO__: JSON.stringify(buildInfo) }),
     new CopyWebpackPlugin({
       patterns: [
         { from: staticpath+'/webui/static/index.html' },

@@ -11,6 +11,14 @@ body {
   min-width: 20em;
   overscroll-behavior-y: contain;  /* disable pull to refresh */
 }
+
+.verity-build-footer {
+  padding: 0.75rem 1rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+}
+.verity-build-footer p { margin: 0; }
 @media (max-width: 575px) { /* HACKHACK: this replicates Bootstrap's breakpoint -- TODO reference it properly instead */
   body {
     touch-action: pan-y;  /* disable pinch to zoom and lots of other stuff -- allow vertical scrolling only */
