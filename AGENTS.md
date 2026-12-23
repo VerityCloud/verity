@@ -51,6 +51,10 @@ Outline which Verity components you plan to use (or, if that happens to be the t
     exit status. Read the summary and any failures first. Inspect relevant parts
     of the log as needed to diagnose failures or an incomplete run.
 - Run `npm run webpack` to ensure the web application builds successfully.
+- If your task included UI changes, run the webpack build and make multiple screenshots
+  showcasing your feature in different situations and as it reacts to different
+  user interactions. When you are tasked with creating a pull request, always include
+  your screenshots in the PR, but *never* commit screenshots into the repository itself.
 
 ### Coding Guidelines
 #### General
