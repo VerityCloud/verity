@@ -196,10 +196,10 @@ declare const __VERITY_BUILD_INFO__: BuildInfo;
 function getBuildInfoText(): string {
   const info = typeof __VERITY_BUILD_INFO__ === 'undefined' ? {} : __VERITY_BUILD_INFO__;
   const parts: string[] = [];
+  const shortCommit = (commit: string) => commit.slice(0, 7);
   if (info.appName) parts.push(`${info.appName}${info.appVersion ? ` ${info.appVersion}` : ''}`);
-  if (info.appCommit) parts.push(`build ${info.appCommit}`);
-  if (info.verityVersion) {
-    parts.push(`using Verity version ${info.verityVersion}${info.verityCommit ? ` (${info.verityCommit})` : ''}`);
-  }
+  if (info.appCommit) parts.push(`commit ${shortCommit(info.appCommit)}`);
+  if (info.verityVersion) parts.push(`using Verity version ${info.verityVersion}`);
+  if (info.verityCommit) parts.push(`commit ${shortCommit(info.verityCommit)}`);
   return parts.join(' · ');
 }
