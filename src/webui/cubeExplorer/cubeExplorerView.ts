@@ -103,7 +103,7 @@ export class CubeExplorerView extends VerityView {
 
     (li.querySelector(".verityCubeType") as HTMLElement).textContent = typeWithEmoji;
     (li.querySelector(".verityCubeHash") as HTMLElement).textContent = cube.getHashIfAvailable().toString('hex');
-    const dateText = formatDate(cube.getDate());
+    const dateText = formatDate(cube.getDate(), undefined, this.controller.environment.locale);
     (li.querySelector(".verityCubeDate") as HTMLElement).textContent = dateText;
     (li.querySelector(".verityCubeDifficulty") as HTMLElement).textContent = cube.getDifficulty().toString();
 

@@ -145,16 +145,16 @@ export class IdentityController extends VerityController {
     }
     // TODO: This just doesn't work in Chrome.
     // And Firefox is smart enough to offer autocomplete without it anyway.
-    if (globalThis.PasswordCredential) {
-    // @ts-expect-error Typescript does not know the PasswordCredential DOM API
-      const passwordCredential = new PasswordCredential({
+    const PasswordCredentialConstructor = this.environment.passwordCredential;
+    if (PasswordCredentialConstructor) {
+      const passwordCredential = new PasswordCredentialConstructor({
         // iconURL: "vera.svg",  -- need full URL
         id: username,
         name: identity.name,
         password: password,
-        origin: window?.location?.origin,
+        origin: this.environment.url.origin,
       });
-      window?.navigator?.credentials?.store?.(passwordCredential);
+      this.environment.credentials?.store?.(passwordCredential);
     }
     await this.finaliseLogin(identity);
     this.close();

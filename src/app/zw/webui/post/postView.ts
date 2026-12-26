@@ -51,7 +51,8 @@ export class PostView extends VerityView {
     this.displayCubeAuthor(data);
     // date
     const dateelem = li.getElementsByClassName("verityPostDate")[0] as HTMLElement;
-    dateelem.textContent = formatDate(data.main.getDate());
+    dateelem.textContent = formatDate(
+      data.main.getDate(), undefined, this.controller.environment.locale);
     // post text
     const text: HTMLParagraphElement =
       li.getElementsByClassName("verityPostContent")[0] as HTMLParagraphElement;

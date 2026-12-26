@@ -24,11 +24,11 @@ export function formatDate(
     hour: "numeric",
     minute: "numeric",
     second: "numeric",
-  }
+  },
+  locale?: string,
 ): string {
   const date: Date = new Date(unixtime*1000);
-  const dateText =
-    date.toLocaleDateString(window.navigator.language, dateFormat);
+  const dateText: string = date.toLocaleDateString(locale, dateFormat);
   return dateText;
 }
 
