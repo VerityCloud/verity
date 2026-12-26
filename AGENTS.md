@@ -150,14 +150,30 @@ end-to-end test scenario in addition to the unit tests you already wrote.
 
 - End-to-end testing must be done through the Web UI using the JSDOM environment.
 - End-to-end tests must be located in the `test/e2e/` folder.
+- End-to-end tests must involve multiple independent nodes communicating through
+  actual network usage (though constrained to local loopback).
+- End-to-end tests are feature tests, not unit tests:
+  they cover a particular *feature* rather than a unit of code,
+  and they should be named as such.
 - End-to-end tests must simulate real user interactions as closely as possible.
-  This includes actions like clicking buttons, filling out forms, and navigating
-  through the application.
-- Whenever applicable, end-to-end tests must involve multiple independent nodes
-  to simulate real-world usage of Verity's decentralized architecture.
-  For example, a test scenario could involve a researcher creating or editing
+  If the tested feature has a UI, this includes actions like clicking buttons,
+  filling out forms, and navigating through the application.
+
+##### Scenario tests
+- Whenever applicable, create what we call a *scenario test*, which is a special
+  kind of end-to-end test:
+  A scenario test covers multiple actors performing different (UI) user interactions
+  in a particular (typical and testworthy) sequence.
+- For example, a scenario test could involve a researcher creating or editing
   a Questionnaire on one node, participants responding to it on separate nodes,
   and the researcher viewing the collected responses back on their node.
+- Scenario tests contains multiple it() blocks: Each of those it() blocks contains one
+  of those steps just described it, and all of those it() blocks are to be executed
+  consecutively.
+- One scenario test suite contains exactly one such scenario, representing a single multi-user
+  interaction few exercising a particular feature or set of features.
+- The scenario test suites should have file names ending in `.scenario.test.ts`.
+
 
 #### Test coding style
 - Avoid assuming implementation details of prod classes etc which do not form part
