@@ -1392,34 +1392,25 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         // if we'we already parsed this post, skip it
         continue;
       }
-      // fetch referred post
+
+      // Add post to post list.
+      // Unlike in earlier version, we do that no matter if the post is currently
+      // retrievable -- even a currently unavailable post is still a post.
+      if (!this.addPost(postrel.remoteKey)) return;  // if this fails something's seriously wrong
+
+      // Retrieve post
       const postPromise: Promise<CubeInfo> =
         this.cubeRetriever.getCubeInfo(postrel.remoteKey);
       const recursionPromise: Promise<void> = postPromise.then((postInfo: CubeInfo) => {
-        if (!postInfo) {  // skip posts we don't actually have
-          // TODO: reconsider whether this is actually a good idea.
-          // A user's post is after all still this user's post even if it happens
-          // not to be available at this moment...
-          logger.trace(`Identity.recursiveParsePostReferences(): While reconstructing the post list of Identity ${this.keyString} I skipped a post as I can't find it.`);
+        if (!postInfo) {
+          logger.trace(`Identity.recursiveParsePostReferences(): While reconstructing the post list of Identity ${this.keyString} I skipped recursive parsing of post ${postrel.remoteKeyString} as I can't retrieve it.`);
+          // TODO: This needs to be retried as otherwise we permanently miss recursive rels
           return;
-        }
-        if (this.hasPost(postInfo.keyString)) {
-          // if we'we already parsed this post, skip it
-          // (re-checking this here as things might have changed while we
-          // waited for the post to get fetched)
-          return;
-        }
-        // Parse & remember this post
-        const post: CoreCube = postInfo.getCube();
-        if (post === undefined) return;
-        if (this.addPost(post.getKeyStringIfAvailable())) {
-          // logger.trace(`Identity ${this.keyString} recursiveParsePostReferences(): Successfully recovered my post ${post.getKeyStringIfAvailable()}. Continuing recursion.`);
-        } else {
-          logger.trace(`Identity ${this.keyString} recursiveParsePostReferences(): Failed to recover my post ${post.getKeyStringIfAvailable()} even though I fetched the Cube. Still trying to continue the recursive restore.`);
         }
 
         // Continue recursion:
         // Search for further post references within this post.
+        const post: CoreCube = postInfo.getCube();
         const recursionDone: Promise<void> =
           this.recursiveDemarshallPostReferences(post, alreadyTraversedCubes);
         return recursionDone;
