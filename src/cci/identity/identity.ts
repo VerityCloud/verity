@@ -649,6 +649,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     // yielding already-existing posts,
     // rather than subscribe-mode generators anticipating future posts.
     let existingPostGens = 0;
+    let cancelSubscriptionMode: (() => void) | undefined;
 
     // check if we even have the means to fulfil this request
     if (this.cubeStore === undefined) {
@@ -747,7 +748,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
           }
         }
         // Adapt the event emitter into an AsyncGenerator
-        const subGen: AsyncGenerator<Veritum> =
+        const subGen =
           eventsToGenerator(
             [{
               emitter: emitter,
@@ -755,12 +756,21 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
             }], { transform },
         );
         generators.push(subGen);
+        cancelSubscriptionMode = (): void => {
+          subGen.cancel();
+          void emitter.shutdown();
+        };
       }
     }
 
     // Merge all those generators
     const ret: GetPostsGenerator<CoreCube|Veritum|PostInfo<CoreCube|Veritum>> =
       mergeAsyncGenerators(...generators);
+    const cancelMerged: () => void = ret.cancel;
+    ret.cancel = (): void => {
+      cancelSubscriptionMode?.();
+      cancelMerged();
+    };
 
     // For subscription mode, let the caller know when we're done yielding
     // existing posts.
