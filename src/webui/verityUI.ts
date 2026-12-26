@@ -4,7 +4,8 @@ import type { IdentityPersistenceOptions } from '../cci/identity/identityPersist
 import type { IdentityOptions } from '../cci/identity/identity.definitions';
 import type { Identity } from '../cci/identity/identity';
 
-import type { ControllerContext, VerityController } from './verityController';
+import { createVerityControllerEnvironment } from './verityController';
+import type { ControllerContext, VerityController, VerityControllerEnvironment, VerityControllerOptions } from './verityController';
 import type { NavItem } from './navigation/navigationDefinitions';
 
 import { SupportedTransports } from '../core/networking/networkDefinitions';
@@ -26,15 +27,12 @@ import { logger } from '../core/logger'
 
 import sodium from 'libsodium-wrappers-sumo'
 
-// TODO remove
-localStorage.setItem('debug', 'libp2p:*') // then refresh the page to ensure the libraries can read this when spinning up.
-
 export const defaultNavItems: NavItem[] = [
   {controller: CubeExplorerController, navAction: CubeExplorerController.prototype.selectAll, text: "Cube Explorer"},
 ];
 export const defaultInitialNav: NavItem = defaultNavItems[0];
 
-export interface VerityUiOptions {
+export interface VerityUiOptions extends VerityControllerOptions {
   initialPeers?: AddressAbstraction[],
   navItems?: NavItem[],
   initialNav?: NavItem;
@@ -74,8 +72,12 @@ export class VerityUI implements ControllerContext {
     options.disableIdentity ??= false;
     options.showBuildInfo ??= true;
 
+    // Capture browser values for bootstrap components. Controllers capture their
+    // own environment snapshots when they are constructed.
+    const environment = createVerityControllerEnvironment(options.environment);
+
     // Initiate startup animation (unless disabled)
-    const vera = new VeraAnimationController();
+    const vera = new VeraAnimationController(environment.viewport);
     if (options.startupAnimation) vera.start();
 
     logger.info('Starting web node');
@@ -147,6 +149,11 @@ export class VerityUI implements ControllerContext {
 
   get identity(): Identity {
     return this.identityController.identity;
+  }
+
+  /** Capture environment values for each controller created by this UI. */
+  getEnvironment(): VerityControllerEnvironment {
+    return createVerityControllerEnvironment(this.options.environment);
   }
 
   readonly nav: NavigationController = new NavigationController(this);
