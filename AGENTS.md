@@ -179,10 +179,17 @@ end-to-end test scenario in addition to the unit tests you already wrote.
 - Avoid assuming implementation details of prod classes etc which do not form part
   of the public contract.
 
-- Avoid using ad-hoc mocks such as vi.mock etc.
-  If you absolutely need a mock, consider implementing a proper mock yourself, e.g.
-  by deriving the prod class, or even by having both the prod class and your independent
-  mock implement a common interface.
+- Avoid using mocks!
+  We always prefer to set up our actual tested application model and, when
+  applicable, an actual test Verity node, in a way that the scenario we want
+  to test is actually represented.
+  Use mocks only when you deem that is impossible or impractical.
+  Whenever you decide to use mocks, provide your customer with a list of all mocks used,
+  including a short rationale why the mock was necessary.
+  Even when mocking, still avoid using ad-hoc mocks such as vi.mock etc.;
+  if you absolutely need a mock, consider implementing a proper mock yourself,
+  e.g. by deriving the prod class, or even by having both the prod class and
+  your independent mock implement a common interface.
 
 - Tests should be explicit. Avoid relying on helper functions too much, some code
   duplication is okay in tests.
