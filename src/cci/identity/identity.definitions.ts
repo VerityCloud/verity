@@ -174,8 +174,8 @@ export interface GetPostsOptions extends GetVeritumOptions {
   /**
    * If true, the generator will not exit when all existing data has been yielded.
    * Instead, it will keep running indefinetely, yielding values as new data
-   * becomes available.
-   * TODO provide a way to terminate the generator
+   * becomes available. Call cancel() on the returned generator to stop it and
+   * release its event listeners.
    */
   subscribe?: boolean;
 
