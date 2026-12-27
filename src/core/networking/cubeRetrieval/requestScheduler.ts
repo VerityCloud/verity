@@ -9,12 +9,14 @@ import { MessageClass, NetConstants, NetworkPeerError, NodeType } from '../netwo
 import { KeyRequestMessage, KeyRequestMode, SubscriptionConfirmationMessage, SubscriptionResponseCode } from '../networkMessage';
 
 import { ShortenableTimeout } from '../../helpers/shortenableTimeout';
-import { CubeFieldType, GetCubeOptions, type NotificationKey, type CubeKey } from '../../cube/coreCube.definitions';
+import { CubeFieldType, type NotificationKey, type CubeKey } from '../../cube/coreCube.definitions';
+import type { CubeRetrievalOptions } from '../../cube/cubeRetrieval.definitions';
+import { retrySignal } from '../../cube/retrievalLifetime';
 import { cubeContest, getCurrentEpoch, shouldRetainCube } from '../../cube/cubeUtil';
 import { asCubeKey, keyVariants } from '../../cube/keyUtil';
 
 import { RequestStrategy, RandomStrategy, BestScoreStrategy } from './requestStrategy';
-import { CubeRequest, CubeSubscription, SubscriptionRequest } from './pendingRequest';
+import { CubeRequest, ScheduledCubeRequest, CubeSubscription, SubscriptionRequest } from './pendingRequest';
 
 import { logger } from '../../logger';
 
@@ -29,8 +31,6 @@ import { Buffer } from 'buffer';  // for browsers
 // While we already support scheduling a request in "0ms", i.e. immediately,
 // this does not guarantee the request will actually be sent immediately as there
 // may already be another request running.
-
-// TODO: non-fulfilled requests must be rescheduled while within timeout
 
 // TODO: this thing has become a bit bloated...
 //   - code review & clean-up
@@ -53,7 +53,7 @@ export interface RequestSchedulerOptions {
   interactiveRequestDelay?: number;
 }
 
-export interface CubeRequestOptions extends GetCubeOptions {
+export interface CubeRequestOptions extends CubeRetrievalOptions {
   scheduleIn?: number;
   timeout?: number;
   requestFrom?: NetworkPeerIf;
@@ -93,14 +93,13 @@ export interface CubeSubscribeOptions extends CubeRequestOptions {
  * on local application's requests.
  */
 export class RequestScheduler implements Shuttable {
-  /**
-   * A map of Cubes requested by the user.
-   * Key: The Cube key,
-   *      or in case of a Cube requested from a specific peer: The peer's
-   *      ID concatenated with the Cube key.
-   * Value: A PendingRequest object containing a promise to resolve to a CubeInfo
-   **/
-  private requestedCubes: Map<string, CubeRequest> = new Map();
+  /** Index by Cube key, then by requested peer ID (undefined for any peer). */
+  private readonly requestedCubes: Map<string, Map<string, ScheduledCubeRequest>> = new Map();
+  /** Only unsent requests belong here. In-flight requests are in neither queue. */
+  private readonly fresh: Set<ScheduledCubeRequest> = new Set();
+  /** Timed-out attempts rejoin at the tail, giving every key a turn. */
+  private readonly retries: Set<ScheduledCubeRequest> = new Set();
+
   /** Notifications requested by the user in direct Cube request mode */
   private requestedNotifications: Map<string, CubeRequest> = new Map();
   /** Notifications requested by the user in key request mode */
@@ -149,7 +148,8 @@ export class RequestScheduler implements Shuttable {
    * This obviously only makes sense for light nodes as full nodes will always
    * attempt to sync all available Cubes.
    * @returns A promise resolving to the CubeInfo of the requested Cube.
-   *  Promise will return undefined if Cube cannot be retrieved within timeout.
+   * Without retryUntil, it resolves to undefined when the caller's timeout
+   * expires. With retryUntil, it waits until delivery or cancellation.
    */
   // TODO minor BUGBUG: options.family is ignored
   requestCube(
@@ -158,67 +158,53 @@ export class RequestScheduler implements Shuttable {
   ): Promise<CubeInfo> {
     // do not accept any calls if this scheduler has already been shut down
     if (this._shutdown) return Promise.resolve(undefined);
-    // set defaults options
-    options.scheduleIn ??= this.options.interactiveRequestDelay;
-    options.timeout ??= this.options.requestTimeout;
-    // normalise input
-    const key = keyVariants(keyInput);
-    // sanity checks
-    if (Settings.RUNTIME_ASSERTIONS) {
-      if (options.requestFrom && !options.requestFrom.valid()) {
-        throw new NetworkPeerError("RequestScheduler.requestCube(): Invalid peer selected for Cube request");
-      }
+    const signal: AbortSignal = retrySignal(options.retryUntil);
+    if (signal?.aborted) return Promise.resolve(undefined);
+    const { keyString, binaryKey } = keyVariants(keyInput);
+    const peer: NetworkPeerIf = options.requestFrom;
+    if (Settings.RUNTIME_ASSERTIONS && peer && !peer.valid()) {
+      throw new NetworkPeerError("RequestScheduler.requestCube(): Invalid peer selected for Cube request");
     }
 
-    // determine how to refer to this pending request: either just by its key,
-    // or by both the peer ID and the Cube key if requested from a specific peer
-    const primaryMapKey: string = options.requestFrom?.idString?
-      // if we're requesting from a specific peer, the combination of
-      // their ID and the Cube key is the primary map key
-      options.requestFrom.idString + key.keyString :
-      key.keyString;
-    const additionalMapKey: string = options.requestFrom?.idString?
-      // if we're requesting from a specific peer, the Cube key alone is a
-      // secondary map key as this request will significantly fulfil any
-      // non-specific requests for this Cube
-      key.keyString :
-      undefined;
+    // Share attempts only when the caller's choice of peer also matches.
+    const timeout: number = options.timeout ?? this.options.requestTimeout;
+    const peerId: string = peer?.idString;
+    let group: Map<string, ScheduledCubeRequest> = this.requestedCubes.get(keyString);
+    if (!group) this.requestedCubes.set(keyString, group = new Map());
+    const existing: ScheduledCubeRequest = group.get(peerId) ??
+      (!peer ? group.values().next().value : undefined);
+    if (existing) return existing.waiters.wait(signal, timeout);
 
-    // check if this request is already pending
-    const alreadyReq: Promise<CubeInfo> = this.existingCubeRequest(primaryMapKey);
-    if (alreadyReq) return alreadyReq;
+    const req: ScheduledCubeRequest = new ScheduledCubeRequest(binaryKey as CubeKey, peer, (): void => {
+      this.fresh.delete(req);
+      this.retries.delete(req);
+      group.delete(peerId);
+      if (!group.size) this.requestedCubes.delete(keyString);
+    });
+    group.set(peerId, req);
+    const result: Promise<CubeInfo> = req.waiters.wait(signal, timeout);
+    if (peer) {
+      // Preserve immediate directed requests, but batch all subsequent attempts.
+      this.sendBatch(peer, [req]);
+    } else {
+      this.fresh.add(req);
+      this.scheduleCubeRequest(options.scheduleIn ?? this.options.interactiveRequestDelay);
+    }
+    return result;
+  }
 
-    // create and remember this request
-    const req = new CubeRequest(options.timeout, {
-      key: key.binaryKey as CubeKey,
-    });
-    this.requestedCubes.set(primaryMapKey, req);
-    // clean up the request when it's done
-    req.promise.then(() => {
-      // only clean up if the stored request is actually the one that's done
-      const registered: CubeRequest = this.requestedCubes.get(primaryMapKey);
-      if (registered === req)this.requestedCubes.delete(primaryMapKey)
-    });
-    // also remember this request by its secondary map key if applicable
-    if (additionalMapKey && !this.requestedCubes.has(additionalMapKey)) {
-      // never overwrite an existing request
-      this.requestedCubes.set(additionalMapKey, req);
-      req.promise.then(() => {
-        // only clean up if the stored request is actually the one that's done
-        const registered: CubeRequest = this.requestedCubes.get(additionalMapKey);
-        if (registered === req) this.requestedCubes.delete(additionalMapKey)
+  /** Only timed-out, still wanted keys become eligible for another message. */
+  private sendBatch(peer: NetworkPeerIf, requests: ScheduledCubeRequest[]): void {
+    const keys: CubeKey[] = [];
+    for (const req of requests) {
+      keys.push(req.sup.key as CubeKey);
+      req.requestSent(peer).then((): void => {
+        if (req.settled) return;
+        this.retries.add(req);
+        this.scheduleCubeRequest();
       });
     }
-
-    if (options.requestFrom !== undefined) {
-      // send direct Cube request to user-selected peer
-      // maybe TODO: schedule and collect Cube requests to user-defined peers?
-      options.requestFrom.sendCubeRequest([key.binaryKey as CubeKey]);
-    } else {
-      // schedule Cube request
-      this.scheduleCubeRequest(options.scheduleIn);
-    }
-    return req.promise;  // return result eventually
+    peer.sendCubeRequest(keys);
   }
 
   // TODO remove? caller can call requestCube in a loop directly
@@ -476,13 +462,8 @@ export class RequestScheduler implements Shuttable {
   ): boolean {
     const key = keyVariants(keyInput);
 
-    let req: CubeRequest | CubeSubscription =
-      this.requestedCubes.get(key.keyString);
-    if (!req && includeSubscriptions) {
-      req = this.subscribedCubes.get(key.keyString);
-    }
-    if (req) return true;
-    else return false;
+    return this.requestedCubes.has(key.keyString) ||
+      (includeSubscriptions && this.subscribedCubes.has(key.keyString));
   }
 
   cubeAlreadySubscribed(keyInput: CubeKey | string): boolean {
@@ -525,7 +506,8 @@ export class RequestScheduler implements Shuttable {
    */
   cubeRequestDetails(keyInput: CubeKey | string): CubeRequest {
     const key = keyVariants(keyInput);
-    return this.requestedCubes.get(key.keyString);
+    const group: Map<string, ScheduledCubeRequest> = this.requestedCubes.get(key.keyString);
+    return group?.get(undefined) ?? group?.values().next().value;
   }
   /**
    * This method exposes internal status and should usually not be used
@@ -754,8 +736,7 @@ export class RequestScheduler implements Shuttable {
       if (value) { offeringPeer.scoreReceivedCube(value.getDifficulty()); }
 
       // Check if this delivery fulfils a pending Cube request
-      const keyStrings: string[] = [keyString, offeringPeer.idString + keyString];
-      this.cubeRequestFulfilled(keyStrings, await cube.getCubeInfo());  // TODO get rid of CubeInfo and pass Cube directly
+      this.cubeRequestFulfilled(keyString, await cube.getCubeInfo());  // TODO get rid of CubeInfo and pass Cube directly
 
       delivered.push(cube);
     }
@@ -823,7 +804,9 @@ export class RequestScheduler implements Shuttable {
     this.cubeRequestTimer.clear();
     this.keyRequestTimer.clear();
     this.networkManager.cubeStore.removeListener("cubeAdded", this.cubeAddedHandler);
-    for (const [key, req] of this.requestedCubes) req.shutdown();
+    for (const group of this.requestedCubes.values()) {
+      for (const req of group.values()) req.shutdown();
+    }
     for (const [key, req] of this.requestedNotifications) req.shutdown();
     for (const [key, req] of this.expectedNotifications) req.shutdown();
     for (const [key, req] of this.subscribedCubes) req.shutdown();
@@ -837,6 +820,7 @@ export class RequestScheduler implements Shuttable {
   private calcRequestScaleFactor(): number {
     const conn = this.networkManager.onlinePeerCount;
     const max = this.networkManager.options.maximumConnections;
+    if (max <= 1) return 1;
     const notConn = (max-1)-(conn-1);
 
     const base = 1/this.options.requestScaleFactor;
@@ -853,63 +837,63 @@ export class RequestScheduler implements Shuttable {
     // do not accept any calls if this scheduler has already been shut down
     if (this._shutdown) return;
     this.cubeRequestTimer.clear();  // cancel timer calling this exact function
-    const reschedule: boolean = this.performCubeRequest(peerSelected);
-    // TODO BUGBUG: We should probably always schedule the next request
-    //   as long as there are open requests. If I understand it correctly, the
-    //   current implementation will stop scheduling requests if there are no
-    //   suitable peers (i.e. if we are offline), not resuming them when
-    //   we come back online.
-    if (reschedule) this.scheduleCubeRequest();
+    this.performCubeRequest(peerSelected);
   }
 
   /**
-   * @returns True if a request has been performed, false if it has not.
+   * Reserve three quarters of every message for first attempts under pressure.
+   * Unused retry space is available to fresh requests, and a continuous stream
+   * of first attempts cannot starve the FIFO retry queue.
    */
-  private performCubeRequest(peerSelected?: NetworkPeerIf): boolean {
-    // do not accept any calls if this scheduler has already been shut down
+  private performCubeRequest(peerSelected?: NetworkPeerIf): void {
     if (this._shutdown) return;
+    const notificationsPending: boolean =
+      Array.from(this.requestedNotifications.values()).some((req: CubeRequest): boolean => !req.settled);
+    if (!this.fresh.size && !this.retries.size && !notificationsPending) return;
 
-    // is there even anything left to request?
-    if (this.requestedCubes.size === 0 &&
-        this.requestedNotifications.size === 0
-    ) {
-      logger.trace(`RequestScheduler.performRequest(): doing nothing as there are no open requests`);
-      return false;  // nothing to do
-    }
-    // select a peer to send request to, unless we were told to use a specific one
-    if (peerSelected === undefined) peerSelected =
-      this.options.requestStrategy.select(this.networkManager.onlinePeers);
-    if (peerSelected === undefined) {
-      logger.info("RequestScheduler.performRequest(): Could not find a suitable peer; doing nothing.");
-      return false;
+    const peers: NetworkPeerIf[] = this.networkManager.onlinePeers;
+    // Some selection strategies require a nonempty peer list. Keep the queue
+    // alive while offline even if no connection event wakes us up.
+    if (!peerSelected && peers.length) peerSelected = this.options.requestStrategy.select(peers);
+    if (!peerSelected) {
+      this.scheduleCubeRequest();
+      return;
     }
 
-    // request all Cubes that we're looking for, up the the maximum allowed
-    const keys: CubeKey[] = [];
-    for (const [keystring, req] of this.requestedCubes) {
-      // TODO: this may cause the same (unfulfillable) requests over and over
-      //   again until they time out, ignoring any other requests that might
-      //   be queued
-      if (keys.length >= NetConstants.MAX_CUBES_PER_MESSAGE) break;
-      if (!req.networkRequestRunning) {
-        keys.push(req.sup.key as CubeKey);
-        req.requestSent(peerSelected).then(() => {
-          this.scheduleCubeRequest();  // schedule retry after network timeout
-        });
-      }
+    const capacity: number = NetConstants.MAX_CUBES_PER_MESSAGE;
+    const retryLimit: number = Math.max(1, Math.floor(capacity / 4));
+    const batches: Map<NetworkPeerIf, ScheduledCubeRequest[]> = new Map();
+    let count: number = 0;
+    for (const req of this.retries) {
+      if (count >= retryLimit) break;
+      const peer: NetworkPeerIf = req.requestFrom ?? peerSelected;
+      if (!peer.online) continue;
+      if (!batches.has(peer)) batches.set(peer, []);
+      batches.get(peer).push(req);
+      this.retries.delete(req);
+      count++;
     }
-    if (keys.length > 0) {
-      logger.trace(`RequestScheduler.performRequest(): requesting ${keys.length} Cubes from ${peerSelected.toString()}`);
-      peerSelected.sendCubeRequest(keys);
+    if (!batches.has(peerSelected)) batches.set(peerSelected, []);
+    const batch: ScheduledCubeRequest[] = batches.get(peerSelected);
+    for (const req of this.fresh) {
+      if (count >= capacity) break;
+      batch.push(req);
+      this.fresh.delete(req);
+      count++;
     }
-    // Note: The cube response will currently still be directly handled by the
-    // NetworkPeer. This should instead also be controlled by the RequestScheduler.
+    for (const [peer, requests] of batches) {
+      if (requests.length) this.sendBatch(peer, requests);
+    }
+
+    // Drain overflow promptly. Retries alone run at the ordinary interval.
+    if (this.fresh.size) this.scheduleCubeRequest(this.options.interactiveRequestDelay);
+    else if (this.retries.size) this.scheduleCubeRequest();
 
     // request notifications
     const notificationKeys: NotificationKey[] = [];
     for (const [keystring, req] of this.requestedNotifications) {
       if (notificationKeys.length >= NetConstants.MAX_CUBES_PER_MESSAGE) break;
-      if (!req.networkRequestRunning) {
+      if (!req.settled && !req.networkRequestRunning) {
         notificationKeys.push(req.sup.key as NotificationKey);
         req.requestSent(peerSelected).then(() => {
           this.scheduleCubeRequest();  // schedule retry after network timeout
@@ -920,7 +904,6 @@ export class RequestScheduler implements Shuttable {
       logger.trace(`RequestScheduler.performRequest(): requesting notifications to ${notificationKeys.length} notifications keys from ${peerSelected.toString()}`);
       peerSelected.sendNotificationRequest(notificationKeys);
     }
-    return true;
   }
 
   /**
@@ -1010,18 +993,12 @@ export class RequestScheduler implements Shuttable {
     //       maybe remove it here? Possible rationale for leaving it in might be
     //       that it ensures a request gets fulfilled even if a new Cube is
     //       smuggled in without this scheduler noticing.
-    this.cubeRequestFulfilled([cubeInfo.keyString], cubeInfo);
+    this.cubeRequestFulfilled(cubeInfo.keyString, cubeInfo);
   }
 
-  private cubeRequestFulfilled(keyStrings: string[], cubeInfo: CubeInfo): void {
-    for (const keyString of keyStrings) {
-      const req = this.requestedCubes.get(keyString);
-      if (req !== undefined) {
-        // mark the request fulfilled
-        req.fulfilled(cubeInfo);  // maybe TODO: avoid creating duplicate CubeInfo
-        // note: removing the request from requestedCube happens through a
-        //  separate event handler set up in requestCube()
-      }
-    }
+  /** Once available locally, a Cube satisfies all requests for that key. */
+  private cubeRequestFulfilled(keyString: string, cubeInfo: CubeInfo): void {
+    const group: Map<string, ScheduledCubeRequest> = this.requestedCubes.get(keyString);
+    if (group) for (const req of group.values()) req.fulfilled(cubeInfo);
   }
 }

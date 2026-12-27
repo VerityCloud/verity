@@ -1408,23 +1408,22 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       // retrievable -- even a currently unavailable post is still a post.
       if (!this.addPost(postrel.remoteKey)) return;  // if this fails something's seriously wrong
 
-      // Retrieve post
-      const postPromise: Promise<CubeInfo> =
-        this.cubeRetriever.getCubeInfo(postrel.remoteKey);
-      const recursionPromise: Promise<void> = postPromise.then((postInfo: CubeInfo) => {
-        if (!postInfo) {
-          logger.trace(`Identity.recursiveParsePostReferences(): While reconstructing the post list of Identity ${this.keyString} I skipped recursive parsing of post ${postrel.remoteKeyString} as I can't retrieve it.`);
-          // TODO: This needs to be retried as otherwise we permanently miss recursive rels
-          return;
-        }
-
-        // Continue recursion:
-        // Search for further post references within this post.
-        const post: CoreCube = postInfo.getCube();
-        const recursionDone: Promise<void> =
-          this.recursiveDemarshallPostReferences(post, alreadyTraversedCubes);
-        return recursionDone;
-      });
+      // Keep fullyParsed bounded. Only the initial attempt and its available
+      // descendants belong to the initial parse. Resume a missing branch later.
+      const parsePost = (info: CubeInfo): Promise<void> => {
+        if (!info || this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
+        return this.recursiveDemarshallPostReferences(info.getCube(), alreadyTraversedCubes);
+      };
+      const recursionPromise: Promise<void> = this.cubeRetriever.getCubeInfo(postrel.remoteKey)
+        .then((info: CubeInfo): Promise<void> => {
+          if (info) return parsePost(info);
+          if (this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
+          void this.cubeRetriever.getCubeInfo(postrel.remoteKey, { retryUntil: this.shutdownPromise })
+            .then(parsePost)
+            .catch((error: unknown): void => {
+              logger.warn(`Identity: Could not resume parsing post ${postrel.remoteKeyString}: ${error}`);
+            });
+        });
       retPromises.push(recursionPromise);
     }
     return Promise.all(retPromises) as unknown as Promise<void>;  // HACKHACK typecast

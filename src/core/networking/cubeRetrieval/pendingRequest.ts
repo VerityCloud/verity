@@ -1,5 +1,6 @@
 import { CubeKey } from "../../cube/coreCube.definitions";
 import { CubeInfo } from "../../cube/cubeInfo";
+import { CubeWaiters } from "../../cube/retrievalLifetime";
 import { Settings } from "../../settings";
 import { SubscriptionConfirmationMessage } from "../networkMessage";
 import { NetworkPeerIf } from "../networkPeerIf";
@@ -108,6 +109,32 @@ export class CubeRequest extends PendingRequest<CubeInfo, CubeRequestSupplementa
   }
 }
 
+
+/** One wire request shared by callers with independent deadlines and lifetimes. */
+export class ScheduledCubeRequest extends CubeRequest {
+  /** All active callers for this key and peer selection. */
+  readonly waiters: CubeWaiters;
+
+  /** The wire request has no overall deadline of its own. */
+  constructor(key: CubeKey, readonly requestFrom: NetworkPeerIf | undefined, remove: () => void) {
+    super(0, { key });
+    this.waiters = new CubeWaiters((): void => {
+      remove();
+      if (!this.settled) this.shutdown();
+    });
+  }
+
+  /** Release every caller and the in-flight monitor together. */
+  override fulfilled(info: CubeInfo): void {
+    super.fulfilled(info);
+    this.waiters.finish(info);
+  }
+
+  /** Also stop the monitor on cancellation or when the final deadline expires. */
+  override shutdown(): void {
+    this.fulfilled(undefined);
+  }
+}
 
 /**
  * A NetworkRequestMonitor observes and tracks the status of a single network
