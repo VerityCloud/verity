@@ -1,0 +1,74 @@
+import type { CubeInfo } from "./cubeInfo";
+
+/** A single shutdown hook can govern many independent retrievals. */
+export type RetrievalLifetime = AbortSignal | Promise<unknown>;
+
+/** Attach only one reaction to a long-lived shutdown promise, even after many successes. */
+const shutdownSignals: WeakMap<Promise<unknown>, AbortSignal> = new WeakMap();
+
+/** Convert both forms of shutdown to a detachable cancellation listener. */
+export function retrySignal(until?: RetrievalLifetime): AbortSignal | undefined {
+  if (!until || 'aborted' in until) return until as AbortSignal | undefined;
+  let signal: AbortSignal = shutdownSignals.get(until);
+  if (!signal) {
+    const controller: AbortController = new AbortController();
+    const stop = (): void => controller.abort();
+    until.then(stop, stop);
+    signal = controller.signal;
+    shutdownSignals.set(until, signal);
+  }
+  return signal;
+}
+
+/** One signal per owner. The registry must never hold a strong reference to the owner. */
+const ownerSignals: WeakMap<object, AbortSignal> = new WeakMap();
+const collected: FinalizationRegistry<AbortController> =
+  new FinalizationRegistry((controller: AbortController): void => controller.abort());
+
+/**
+ * Best-effort lifetime for callers without a shutdown hook. Keep the owner
+ * out of pending callbacks or it cannot be collected. Prefer explicit shutdown.
+ */
+export function untilCollected(owner: object): AbortSignal {
+  let signal: AbortSignal = ownerSignals.get(owner);
+  if (!signal) {
+    const controller: AbortController = new AbortController();
+    collected.register(owner, controller);
+    signal = controller.signal;
+    ownerSignals.set(owner, signal);
+  }
+  return signal;
+}
+
+/** Independent callers waiting for the same Cube, locally or over the network. */
+export class CubeWaiters {
+  /** Remove individual listeners on cancellation even if another caller waits forever. */
+  private readonly listeners: Set<(info?: CubeInfo) => void> = new Set();
+
+  /** Release the underlying request as soon as the last caller leaves. */
+  constructor(private readonly onEmpty: () => void) {}
+
+  /** An explicit lifetime replaces the caller's ordinary overall deadline. */
+  wait(signal?: AbortSignal, timeout?: number): Promise<CubeInfo> {
+    return new Promise<CubeInfo>((resolve): void => {
+      let timer: ReturnType<typeof setTimeout>;
+      const cancel = (): void => finish();
+      const finish = (info?: CubeInfo): void => {
+        if (!this.listeners.delete(finish)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        if (!this.listeners.size) this.onEmpty();
+        resolve(info);
+      };
+      this.listeners.add(finish);
+      if (signal?.aborted) cancel();
+      else if (signal) signal.addEventListener('abort', cancel);
+      else if (timeout > 0) timer = setTimeout(cancel, timeout);
+    });
+  }
+
+  /** Complete every remaining caller on receipt or shutdown. */
+  finish(info?: CubeInfo): void {
+    for (const listener of this.listeners) listener(info);
+  }
+}

@@ -286,6 +286,38 @@ if (!veritum) return undefined;
 Returns a plain `Veritum`.
 This default form is recommended when you only need the record itself.
 
+### Waiting for unavailable records
+
+When a module still needs a missing record after the ordinary timeout, pass
+`retryUntil` to `getVeritum`, `getCube` or `getCubeInfo`. Use a shutdown promise
+such as `this.shutdownPromise` or an `AbortSignal`. Reuse it across requests.
+
+```ts
+const session = new AbortController();
+const pending = cockpit.getVeritum(key, { retryUntil: session.signal });
+// In the module's close handler, call session.abort().
+const record = await pending;
+if (record) display(record);
+```
+
+The promise stays pending across peer timeouts and offline periods until
+the record arrives, the lifetime ends, or the retriever shuts down. Aborting
+the signal or settling the shutdown promise ends this caller's wait with
+`undefined`. Other callers for the same key keep their own lifetimes. With
+metadata enabled, check `main` for the result. A successful read stops retrying.
+Use a subscription for future updates.
+
+This option replaces the overall `timeout` and applies to missing continuation
+Cubes and requested relationships. With `localOnly` or a bare `CubeStore`,
+it waits for local additions without sending network requests. Omit
+`retryUntil` for ordinary finite reads, including snapshots that should
+return immediately with the available chunks.
+
+If the caller has no shutdown hook, use `retryUntil: untilCollected(this)`
+from `verity/core/cube/retrievalLifetime`. This is best effort. JavaScript
+does not guarantee when finalizers run, and a pending callback that captures
+the owner can keep it alive. Prefer explicit shutdown whenever possible.
+
 ### Linked records
 
 Use `metadata: true` when the caller needs retrieval enhancements rather than
