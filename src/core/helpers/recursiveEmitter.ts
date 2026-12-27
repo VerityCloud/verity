@@ -54,6 +54,10 @@ export class RecursiveEmitter extends EventEmitter implements ReadyPromise, Shut
   }
 
   private async recursiveSubscribe(record: RecursiveEmitterRecord, depth: number): Promise<void> {
+    // Subemitter discovery may outlive shutdown. Do not attach listeners for
+    // children that are yielded after the owner has already detached its sources.
+    if (this._shutdown) return Promise.resolve();
+
     // Prevent infinite recursion
   const maxDepth = this.options.depth ?? 10; // safety default
   if (depth > maxDepth) {

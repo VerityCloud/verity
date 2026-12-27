@@ -314,6 +314,41 @@ describe("RecursiveEmitter", () => {
       expect(grandchild.listenerCount("nestedShutdown")).toBe(0);
     });
 
+    /**
+     * The parent has attached its listener but is still discovering children when shutdown starts.
+     * A child discovered after shutdown must not acquire a new listener.
+     *
+     * Otherwise a cancelled getPosts() stream can leave a late child Identity observed after its
+     * RecursiveEmitter has already cleared the subscriptions it knew about.
+     */
+    it("does not subscribe to a child discovered after shutdown", async (): Promise<void> => {
+      const child: TestEmitter = new TestEmitter();
+      const parent: TestEmitter = new TestEmitter();
+      let releaseChildren: () => void;
+      let enumerationStarted: () => void;
+      const childrenReleased: Promise<void> = new Promise((resolve): void => { releaseChildren = resolve; });
+      const enumerationStartedPromise: Promise<void> = new Promise((resolve): void => { enumerationStarted = resolve; });
+
+      parent.getSubemitters = async function* (): AsyncGenerator<RecursiveEmitterConstituent> {
+        enumerationStarted();
+        await childrenReleased;
+        yield child;
+      };
+
+      const recursiveEmitter: RecursiveEmitter = new RecursiveEmitter([
+        { emitter: parent, event: "lateChild" },
+      ]);
+      await enumerationStartedPromise;
+      expect(parent.listenerCount("lateChild")).toBe(1);
+
+      await recursiveEmitter.shutdown();
+      releaseChildren();
+      await recursiveEmitter.ready;
+
+      expect(parent.listenerCount("lateChild")).toBe(0);
+      expect(child.listenerCount("lateChild")).toBe(0);
+    });
+
     it("should allow multiple shutdown calls without error", async () => {
       const dummy = new TestEmitter();
       const record: RecursiveEmitterRecord = { emitter: dummy, event: "shutdownMultiple" };
