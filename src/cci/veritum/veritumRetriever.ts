@@ -355,6 +355,10 @@ export class VeritumRetriever
     // root chunks.
     const pending = new Set<Promise<Veritum>>();
     const concurrencyLimit = 10; // TODO parametrise
+    const closed: AbortController = new AbortController();
+    const lifetime: AbortSignal = options.retryUntil
+      ? AbortSignal.any([closed.signal, retrySignal(options.retryUntil), this.lifetime.signal])
+      : undefined;
 
     // Helper function to wrap a promise so that it resolves to a tuple of
     // [result, originalPromise]. We use this to remove the promise from the
@@ -374,23 +378,28 @@ export class VeritumRetriever
     }
 
     // Launch Veritum retrievals as we get notifying root chunks.
-    for await (const rootChunk of this.cubeRetriever.getNotifications(keyInput)) {
-      // Start retrieving the remaining chunks immediately.
-      const task = (async () => {
-        const key = await rootChunk.getKey();
-        return this.getVeritum(key, { retryUntil: options.retryUntil } as GetCubeOptionsT);
-      })();
-      pending.add(task);
+    try {
+      for await (const rootChunk of this.cubeRetriever.getNotifications(keyInput)) {
+        // Start retrieving the remaining chunks immediately.
+        const task = (async () => {
+          const key = await rootChunk.getKey();
+          return this.getVeritum(key, { retryUntil: lifetime } as GetCubeOptionsT);
+        })();
+        pending.add(task);
 
-      // If we have reached the concurrency limit, yield one as soon as it finishes.
-      if (pending.size >= concurrencyLimit) {
+        // Finite retrievals use backpressure; persistent ones must keep scanning
+        // because the earliest missing continuations may never arrive.
+        if (!lifetime && pending.size >= concurrencyLimit) {
+          yield await yieldOne(this);
+        }
+      }
+
+      // Yield any remaining notifications as soon as they complete.
+      while (pending.size > 0) {
         yield await yieldOne(this);
       }
-    }
-
-    // Yield any remaining notifications as soon as they complete.
-    while (pending.size > 0) {
-      yield await yieldOne(this);
+    } finally {
+      closed.abort();
     }
   }
 
@@ -605,7 +614,8 @@ export class VeritumRetriever
       queued.add(id);
       const remaining: number = deadline === Infinity ? timeout : Math.max(1, deadline - Date.now());
       pending.push(this.cubeRetriever.getCube<Cube>(next, {
-        ...options, timeout: remaining, retryUntil: signal,
+        ...options, timeout: remaining,
+        retryUntil: !options.retryUntil && this.cubeRetriever === this.cubeStore ? undefined : signal,
       } as GetCubeOptionsT));
     };
 

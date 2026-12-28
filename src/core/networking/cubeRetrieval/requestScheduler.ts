@@ -171,8 +171,7 @@ export class RequestScheduler implements Shuttable {
     const peerId: string = peer?.idString;
     let group: Map<string, ScheduledCubeRequest> = this.requestedCubes.get(keyString);
     if (!group) this.requestedCubes.set(keyString, group = new Map());
-    const existing: ScheduledCubeRequest = group.get(peerId) ??
-      (!peer ? group.values().next().value : undefined);
+    const existing: ScheduledCubeRequest = group.get(peerId);
     if (existing) return existing.waiters.wait(signal, timeout);
 
     const req: ScheduledCubeRequest = new ScheduledCubeRequest(binaryKey as CubeKey, peer, (): void => {

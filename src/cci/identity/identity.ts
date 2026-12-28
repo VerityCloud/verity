@@ -14,6 +14,7 @@ import { asCubeKey, KeyVariants, keyVariants } from '../../core/cube/keyUtil';
 import { CubeStore } from '../../core/cube/cubeStore';
 import { CubeEmitter, CubeRetrievalInterface } from "../../core/cube/cubeRetrieval.definitions";
 import { CubeInfo } from '../../core/cube/cubeInfo';
+import { retrySignal } from '../../core/cube/retrievalLifetime';
 import { CubeKey, CubeType } from '../../core/cube/coreCube.definitions';
 import { CubeRetriever } from '../../core/networking/cubeRetrieval/cubeRetriever';
 
@@ -338,6 +339,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** List of own posts, in undefined order */
   private _posts: Set<string> = new Set();
+  /** Cancel background discovery when an advertised post is removed. */
+  private readonly postRetrievals: Map<string, AbortController> = new Map();
 
   /**
    * Subscriptions of other identities which are publicly visible to other users.
@@ -545,6 +548,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   removePost(keyInput: CubeKey | string) {
     const key = keyVariants(keyInput);
     this._posts.delete(key.keyString);
+    this.postRetrievals.get(key.keyString)?.abort();
+    this.postRetrievals.delete(key.keyString);
   }
 
   addPublicSubscription(remoteIdentity: CubeKey | string | Identity): Promise<void> {
@@ -1418,10 +1423,16 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         .then((info: CubeInfo): Promise<void> => {
           if (info) return parsePost(info);
           if (this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
-          void this.cubeRetriever.getCubeInfo(postrel.remoteKey, { retryUntil: this.shutdownPromise })
+          const controller: AbortController = new AbortController();
+          this.postRetrievals.get(postrel.remoteKeyString)?.abort();
+          this.postRetrievals.set(postrel.remoteKeyString, controller);
+          const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
+          void this.cubeRetriever.getCubeInfo(postrel.remoteKey, { retryUntil: lifetime })
             .then(parsePost)
             .catch((error: unknown): void => {
               logger.warn(`Identity: Could not resume parsing post ${postrel.remoteKeyString}: ${error}`);
+            }).finally((): void => {
+              if (this.postRetrievals.get(postrel.remoteKeyString) === controller) this.postRetrievals.delete(postrel.remoteKeyString);
             });
         });
       retPromises.push(recursionPromise);
