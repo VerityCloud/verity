@@ -6,8 +6,9 @@ import { RelationshipType } from "../../src/cci/cube/relationship";
 import { VerityField } from "../../src/cci/cube/verityField";
 import { Identity } from "../../src/cci/identity/identity";
 import { Veritum } from "../../src/cci/veritum/veritum";
+import { VeritumRetriever } from "../../src/cci/veritum/veritumRetriever";
 import { VerityNode } from "../../src/cci/verityNode";
-import { CubeKey } from "../../src/core/cube/coreCube.definitions";
+import { CubeKey, CubeType, NotificationKey } from "../../src/core/cube/coreCube.definitions";
 import { CubeInfo } from "../../src/core/cube/cubeInfo";
 import { CubeRetrievalInterface } from "../../src/core/cube/cubeRetrieval.definitions";
 import { RequestScheduler } from "../../src/core/networking/cubeRetrieval/requestScheduler";
@@ -141,4 +142,78 @@ describe('retrieval lifetime', () => {
     expect(reader.hasPost(missing)).toBe(false);
     expect(scheduler.cubeAlreadyRequested(missing)).toBe(false);
   });
+  /**
+   * A reader backed directly by a local store asks for a missing root and
+   * then an incomplete chain. Both snapshots must finish promptly without
+   * silently waiting for the default network request timeout.
+   */
+  it('returns local misses promptly without a retry lifetime', async () => {
+    const retriever: VeritumRetriever = new VeritumRetriever(node.cubeStore);
+    const root: Cube = Cube.Create({ ...testCciOptions, family: cciFamily, fields: [
+      VerityField.Payload('prefix'), VerityField.RelatesTo(RelationshipType.CONTINUED_IN, missing),
+    ] });
+    await node.cubeStore.addCube(root);
+    const check = async (key: CubeKey): Promise<void> => {
+      const result: Promise<Veritum> = retriever.getVeritum(key);
+      await expect(Promise.race([result.then(() => 'finished'), new Promise<string>(resolve => setTimeout(() => resolve('delayed'), 500))])).resolves.toBe('finished');
+      await expect(result).resolves.toBeUndefined();
+    };
+    await check(missing);
+    await check(await root.getKey());
+    await retriever.shutdown();
+  });
+
+  /**
+   * The first ten notifications have missing continuations, followed by a
+   * complete notification. A persistent reader must see the complete record
+   * while keeping interest in the incomplete ones until its lifetime ends.
+   */
+  it('continues past missing notification continuations', async () => {
+    const retriever: VeritumRetriever = new VeritumRetriever(node.cubeStore);
+    const recipient: NotificationKey = Buffer.alloc(32, 91) as NotificationKey;
+    const now: number = Math.floor(Date.now() / 1000) - 100;
+    for (let i: number = 0; i < 10; i++) {
+      const absent: CubeKey = Buffer.alloc(32, i + 1) as CubeKey;
+      const root: Cube = Cube.Create({ ...testCciOptions, family: cciFamily, cubeType: CubeType.FROZEN_NOTIFY, fields: [
+        VerityField.Notify(recipient), VerityField.Date(now + i), VerityField.Payload(`incomplete ${i}`),
+        VerityField.RelatesTo(RelationshipType.CONTINUED_IN, absent),
+      ] });
+      await node.cubeStore.addCube(root);
+    }
+    const complete: Cube = Cube.Create({ ...testCciOptions, family: cciFamily, cubeType: CubeType.FROZEN_NOTIFY, fields: [
+      VerityField.Notify(recipient), VerityField.Date(now + 20), VerityField.Payload('complete'),
+    ] });
+    await node.cubeStore.addCube(complete);
+    const lifetime: AbortController = new AbortController();
+    const notifications = retriever.getNotifications(recipient, { retryUntil: lifetime.signal });
+    try {
+      const first = await Promise.race([notifications.next(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('notification stalled')), 1500))]);
+      expect(first.value.getFirstField(FieldType.PAYLOAD).valueString).toBe('complete');
+    } finally {
+      lifetime.abort();
+      await notifications.return(undefined);
+      await retriever.shutdown();
+    }
+  });
+
+  /**
+   * Removing an unavailable post after initial parsing should cancel the
+   * Identity's background interest while leaving the Identity open.
+   */
+  it('cancels discovery for a removed post', async () => {
+    const author: Identity = await Identity.Create(node.veritumRetriever, 'removal', 'test',
+      { ...testCciOptions, subscribeRemoteChanges: false });
+    author.addPost(missing);
+    await author.store();
+    await author.shutdown();
+    const reader: Identity = await Identity.Construct(cockpit, author.muc,
+      { ...testCciOptions, subscribeRemoteChanges: false });
+    await reader.fullyParsed;
+    await vi.waitFor((): void => { expect(scheduler.cubeAlreadyRequested(missing)).toBe(true); });
+    reader.removePost(missing);
+    await vi.waitFor((): void => { expect(scheduler.cubeAlreadyRequested(missing)).toBe(false); });
+    expect(reader.shuttingDown).toBe(false);
+    await reader.shutdown();
+  });
+
 });

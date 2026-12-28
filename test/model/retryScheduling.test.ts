@@ -150,24 +150,41 @@ describe('persistent Cube scheduling', () => {
     const target: DummyNetworkPeer = new DummyNetworkPeer(manager, undefined, store, { networkTimeoutMillis: 5 });
     manager.outgoingPeers.push(target);
     const stop: AbortController = new AbortController();
-    const sharedLifetime: AbortController = new AbortController();
     const result: Promise<CubeInfo> = scheduler.requestCube(key(2), { requestFrom: target, retryUntil: stop.signal });
-    const shared: Promise<CubeInfo> = scheduler.requestCube(key(2), { retryUntil: sharedLifetime.signal });
     await vi.advanceTimersByTimeAsync(16);
     expect(target.sentMessages).toHaveLength(2);
     expect(peer.sentMessages).toHaveLength(0);
     stop.abort();
     await expect(result).resolves.toBeUndefined();
-    expect(scheduler.cubeAlreadyRequested(key(2))).toBe(true);
-    await vi.advanceTimersByTimeAsync(30);
-    expect(target.sentMessages.length).toBeGreaterThan(2);
+    expect(scheduler.cubeAlreadyRequested(key(2))).toBe(false);
     const sentToTarget: number = target.sentMessages.length;
-    sharedLifetime.abort();
-    await expect(shared).resolves.toBeUndefined();
     await expect(scheduler.requestCube(key(4), { requestFrom: target, retryUntil: stop.signal })).resolves.toBeUndefined();
     await vi.advanceTimersByTimeAsync(100);
     expect(target.sentMessages).toHaveLength(sentToTarget);
     expect(peer.sentMessages).toHaveLength(0);
+  });
+
+  /**
+   * A directed request has lost its peer while another caller can use any
+   * connected peer. The latter must still issue its own request and complete;
+   * sharing the directed retry would strand it despite available peers.
+   */
+  it('lets an unrestricted caller progress when a directed peer goes offline', async () => {
+    const target: DummyNetworkPeer = new DummyNetworkPeer(manager, undefined, store, { networkTimeoutMillis: 5 });
+    manager.outgoingPeers.push(target);
+    const directed: AbortController = new AbortController();
+    const unrestricted: AbortController = new AbortController();
+    const first: Promise<CubeInfo> = scheduler.requestCube(key(25), { requestFrom: target, retryUntil: directed.signal });
+    target.online = false;
+    manager.outgoingPeers = [peer];
+    const second: Promise<CubeInfo> = scheduler.requestCube(key(25), { retryUntil: unrestricted.signal });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(peer.sentMessages.length).toBeGreaterThan(0);
+    expect(Array.from((peer.sentMessages[0] as CubeRequestMessage).cubeKeys())).toContainEqual(key(25));
+    directed.abort();
+    unrestricted.abort();
+    await expect(first).resolves.toBeUndefined();
+    await expect(second).resolves.toBeUndefined();
   });
 
   /**
