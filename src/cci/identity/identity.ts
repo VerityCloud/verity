@@ -341,9 +341,10 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   /** List of own posts, in undefined order */
   private _posts: Set<string> = new Set();
 
-  /** Cancel background discovery when an advertised post is removed. */
+  /** Backlog of pending post retrievals, with the option to cancel them */
   private readonly postRetrievals: Map<string, AbortController> = new Map();
-  /** Active retries for subscription index Cubes referenced during parsing. */
+
+  /** Backlog of pending subscription index retrievals, with the option to cancel them */
   private readonly subscriptionIndexRetrievals: Map<string, AbortController> = new Map();
 
   /**
@@ -380,11 +381,12 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   });
 
   /**
+   * For testing only, DO NOT use in production code:
    * Resolves after all advertised posts, recursive post references, and
    * subscription index Cubes have been retrieved and parsed. If a required
    * Cube remains unavailable, this promise can stay pending indefinitely.
-   * @deprecated Prefer initiallyParsed for startup paths that should not wait
-   * for every required Cube to become available.
+   * @deprecated DO NOT await this in production code, it might very well
+   *   never resolve! Prefer initiallyParsed for startup paths.
    **/
   get fullyParsed(): Promise<Identity> { return this._fullyParsed }
   private fullyParsedPromiseResolve: (identity: Identity) => void;
@@ -1407,8 +1409,11 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       const indexKeyString: string = furtherIndex.remoteKeyString;
       if (this.subscriptionIndexRetrievals.has(indexKeyString)) continue;
 
-      // Parse an available index during the initial pass. If it is missing,
-      // keep following it in the background for as long as this Identity lives.
+      // Preliminary work done --
+      // now let's actually retrieve the referenced index!
+      // We'll do one initial retrieval attempt first so login and initial
+      // Identity loading remain responsive when peers do not have this post;
+      // if it fails, we'll queue retries.
       const furtherCubeInfo: CubeInfo = await this.cubeRetriever.getCubeInfo(furtherIndex.remoteKey);
       if (furtherCubeInfo) {
         const furtherCube: CoreCube = furtherCubeInfo.getCube();
@@ -1416,18 +1421,22 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         continue;
       }
 
-      if (this.shuttingDown) continue;
-
-      // Keep every unresolved extension in fullyParsed until its Cube and
-      // recursively linked subscription indexes have all been parsed.
+      // Initial retrieval attempt finished --
+      // everything below here only gets executed if we need to retry index retrieval.
+      // We'll abort our retries:
+      // - Immediately if we're already shutting down
+      if (this.shuttingDown) break;
+      // - Later in case we get shut down
       const controller: AbortController = new AbortController();
       this.subscriptionIndexRetrievals.set(indexKeyString, controller);
       const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
+
+      // Fire off the retrieval retry!
       void this.cubeRetriever.getCubeInfo(furtherIndex.remoteKey, { retryUntil: lifetime })
         .then(async (info: CubeInfo): Promise<void> => {
           if (!info) return;
           await this.recursiveDemarshallPublicSubscriptions(info.getCube() as Cube, alreadyTraversedCubes);
-          // A replaced retry may own this key now, so only its owner may clear it.
+          // Strike off this retrieval from our backlog, unless it has since been replaced
           if (this.subscriptionIndexRetrievals.get(indexKeyString) === controller) {
             this.subscriptionIndexRetrievals.delete(indexKeyString);
             this.resolveFullyParsedIfReady();
@@ -1496,44 +1505,49 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       // retrievable -- even a currently unavailable post is still a post.
       if (!this.addPost(postrel.remoteKey)) return;  // if this fails something's seriously wrong
 
-      // Parse available posts as part of the initial pass. Keep missing posts
-      // out of initiallyParsed's wait and resume their branch in the background.
+      // Prepare a short helper to parse a post once it arrives
+      // (for DRY as we'll use it on initial retrieval as well as any retries)
       const parsePost = (info: CubeInfo): Promise<void> => {
         if (!info || this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
         return this.recursiveDemarshallPostReferences(info.getCube(), alreadyTraversedCubes);
       };
-      // Make one bounded attempt first so login and initial Identity loading
-      // remain responsive when peers do not have this post.
-      const recursionPromise: Promise<void> = this.cubeRetriever.getCubeInfo(postrel.remoteKey)
-        .then((info: CubeInfo): Promise<void> => {
-          if (info) return parsePost(info);
-          if (this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
 
-          // A still-advertised post remains useful while this Identity is
-          // open. Keep this wait out of the initial parse's promise, but retain
-          // it in fullyParsed until the post and its descendants are processed.
-          const controller: AbortController = new AbortController();
-          // Replacing an older wait prevents duplicate background requests
-          // from accumulating for the same key.
-          this.postRetrievals.get(postrel.remoteKeyString)?.abort();
-          this.postRetrievals.set(postrel.remoteKeyString, controller);
-          const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
-          void this.cubeRetriever.getCubeInfo(postrel.remoteKey, { retryUntil: lifetime })
-            .then((info: CubeInfo): Promise<void> => {
-              if (!info) return;
-              return parsePost(info).then((): void => {
-                // A successfully parsed branch is complete. If it was removed
-                // or replaced while loading, leave its newer state untouched.
-                if (this.postRetrievals.get(postrel.remoteKeyString) === controller) {
-                  this.postRetrievals.delete(postrel.remoteKeyString);
-                  this.resolveFullyParsedIfReady();
-                }
-              });
-            })
-            .catch((error: unknown): void => {
-              logger.warn(`Identity: Could not resume parsing post ${postrel.remoteKeyString}: ${error}`);
+      // Preliminary work done --
+      // now let's actually retrieve the referenced post!
+      // We'll do one initial retrieval attempt first so login and initial
+      // Identity loading remain responsive when peers do not have this post;
+      // if it fails, we'll queue retries.
+      const initialRetrieval: Promise<CubeInfo> = this.cubeRetriever.getCubeInfo(postrel.remoteKey);
+      const recursionPromise: Promise<void> = initialRetrieval.then((info: CubeInfo): Promise<void> => {
+        if (info) return parsePost(info);
+
+        // Initial retrieval attempt finished --
+        // everything below here only gets executed if we need to retry post retrieval.
+        // We'll abort our retries:
+        // - Immediately if we're already shutting down
+        if (this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
+        // - Later in case we get shut down
+        const controller: AbortController = new AbortController();
+        this.postRetrievals.get(postrel.remoteKeyString)?.abort();  // avoid duplicates
+        this.postRetrievals.set(postrel.remoteKeyString, controller);
+        const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
+
+        // Fire off the retrieval retry!
+        void this.cubeRetriever.getCubeInfo(postrel.remoteKey, { retryUntil: lifetime })
+          .then((info: CubeInfo): Promise<void> => {
+            if (!info) return;
+            return parsePost(info).then((): void => {
+            // Strike off this retrieval from our backlog, unless it has since been replaced
+              if (this.postRetrievals.get(postrel.remoteKeyString) === controller) {
+                this.postRetrievals.delete(postrel.remoteKeyString);
+                this.resolveFullyParsedIfReady();
+              }
             });
-        });
+          })
+          .catch((error: unknown): void => {
+            logger.warn(`Identity: Could not resume parsing post ${postrel.remoteKeyString}: ${error}`);
+          });
+      });
       retPromises.push(recursionPromise);
     }
     return Promise.all(retPromises) as unknown as Promise<void>;  // HACKHACK typecast
