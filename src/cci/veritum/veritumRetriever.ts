@@ -609,17 +609,17 @@ export class VeritumRetriever
    * reconstructing the Veritum. You will usually want to use getVeritum()
    * instead.
    * @returns An AsyncGenerator yielding chunk Cubes in continuation order.
-   * A supplied retryUntil lifetime keeps each missing chunk request active
-   * until arrival, cancellation, or retriever shutdown.
    */
   async *getContinuationChunks(
     key: CubeKey | string,
     options: CubeRequestOptions|GetCubeOptionsT = {},  // undefined = will use RequestScheduler's default
   ): AsyncGenerator<Cube, boolean, void> {
-    // Give the whole chain one deadline for ordinary reads. Persistent reads
-    // replace that deadline with the caller's lifetime and retriever shutdown.
+    // Give the whole chain one deadline for ordinary reads.
+    // HACKHACK: break through our interfacing to adopt RequestScheduler's
+    // timeout if there is one.
     const scheduler: RequestScheduler = this.cubeRetriever['requestScheduler'];
     const timeout: number = options.timeout ?? scheduler?.options.requestTimeout ?? Settings.CUBE_REQUEST_TIMEOUT;
+    // Persistent reads replace that deadline with the caller's lifetime and retriever shutdown.
     const deadline: number = options.retryUntil || !timeout ? Infinity : Date.now() + timeout;
     const closed: AbortController = new AbortController();
     const signals: AbortSignal[] = [this.abortOnShutdown.signal, closed.signal];
@@ -633,9 +633,9 @@ export class VeritumRetriever
     const queued: Set<string> = new Set();
     const pending: Promise<Cube>[] = [];
     const enqueue = (next: CubeKey | string): void => {
-      const id: string = keyVariants(next).keyString;
-      if (queued.has(id)) return;
-      queued.add(id);
+      const nextKeyString: string = keyVariants(next).keyString;
+      if (queued.has(nextKeyString)) return;
+      queued.add(nextKeyString);
       // Give each finite read only the chain's remaining budget. A direct
       // CubeStore snapshot stays a one-shot lookup unless retryUntil was asked for.
       const remaining: number = deadline === Infinity ? timeout : Math.max(1, deadline - Date.now());
