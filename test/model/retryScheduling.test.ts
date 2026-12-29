@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CubeKey } from "../../src/core/cube/coreCube.definitions";
 import { CubeInfo } from "../../src/core/cube/cubeInfo";
 import { CubeStore } from "../../src/core/cube/cubeStore";
-import { untilCollected } from "../../src/core/cube/retrievalLifetime";
+import { untilCollected } from "../../src/core/cube/cubeRetrievalUtil";
 import { RequestScheduler } from "../../src/core/networking/cubeRetrieval/requestScheduler";
 import { RoundrobinStrategy } from "../../src/core/networking/cubeRetrieval/requestStrategy";
 import { NetConstants } from "../../src/core/networking/networkDefinitions";
