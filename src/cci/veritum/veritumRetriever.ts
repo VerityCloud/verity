@@ -211,7 +211,7 @@ export class VeritumRetriever
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
 
     // Request this Veritum's chunk Cubes
-    let chunks: Cube[] = [];
+    let chunks: Cube[] = [];  // maybe TODO: get rid of ugly Array conversion?
     if (options.localOnly) {
       chunks = await this.localChunks(key, this.amendDefaultOptions(options));
     } else {
@@ -223,11 +223,15 @@ export class VeritumRetriever
         chunks.push(step.value);
         step = await chain.next();
       }
+      // If any chunk is missing the retrieval as a whole has failed;
+      // even available chunks shall not be returned.
       if (!step.value) chunks = [];
     }
 
-    // Resolve the optional decryption key after retrieval, so failed or
-    // incomplete chains never reach the decoder as partial input.
+    // If auto-decryption was requested, prepare the necessary params
+    // for decryption.
+    // We only attempt decryption after successful retrieval of all
+    // chunks as there is no value in decrypting incomplete Verita.
     let recipientPrivateKey: Buffer = undefined;
     if (options?.recipient) {
       if (options.recipient instanceof Identity) {
