@@ -118,6 +118,9 @@ export class ScheduledCubeRequest extends CubeRequest {
   /** The wire request has no overall deadline of its own. */
   constructor(key: CubeKey, readonly requestFrom: NetworkPeerIf | undefined, remove: () => void) {
     super(0, { key });
+
+    // Keep the wire attempt alive while at least one caller is interested.
+    // The final caller leaving removes the queued request and stops its timer.
     this.waiters = new CubeWaiters((): void => {
       remove();
       if (!this.settled) this.shutdown();
@@ -130,7 +133,7 @@ export class ScheduledCubeRequest extends CubeRequest {
     this.waiters.finish(info);
   }
 
-  /** Also stop the monitor on cancellation or when the final deadline expires. */
+  /** Resolve all callers when the scheduler or final caller cancels this request. */
   override shutdown(): void {
     this.fulfilled(undefined);
   }

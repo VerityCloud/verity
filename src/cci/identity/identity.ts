@@ -339,6 +339,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** List of own posts, in undefined order */
   private _posts: Set<string> = new Set();
+
   /** Cancel background discovery when an advertised post is removed. */
   private readonly postRetrievals: Map<string, AbortController> = new Map();
 
@@ -548,6 +549,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   removePost(keyInput: CubeKey | string) {
     const key = keyVariants(keyInput);
     this._posts.delete(key.keyString);
+
+    // Removing a post also ends any outstanding attempt to discover its
+    // descendants; the Identity itself can remain active.
     this.postRetrievals.get(key.keyString)?.abort();
     this.postRetrievals.delete(key.keyString);
   }
@@ -1402,6 +1406,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
     const myPostRels: Relationship[] = fields.getRelationships(
       RelationshipType.MYPOST);
+
+    // Advertise each linked key before fetching it. A missing post is still
+    // part of the list, but parsing its descendants waits for the Cube.
     for (const postrel of myPostRels) {
       if (this.hasPost(postrel.remoteKey)) {
         // if we'we already parsed this post, skip it
@@ -1413,17 +1420,25 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       // retrievable -- even a currently unavailable post is still a post.
       if (!this.addPost(postrel.remoteKey)) return;  // if this fails something's seriously wrong
 
-      // Keep fullyParsed bounded. Only the initial attempt and its available
-      // descendants belong to the initial parse. Resume a missing branch later.
+      // Parse available posts as part of the initial pass. Keep missing posts
+      // out of fullyParsed's wait and resume their branch in the background.
       const parsePost = (info: CubeInfo): Promise<void> => {
         if (!info || this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
         return this.recursiveDemarshallPostReferences(info.getCube(), alreadyTraversedCubes);
       };
+      // Make one bounded attempt first so login and initial Identity loading
+      // remain responsive when peers do not have this post.
       const recursionPromise: Promise<void> = this.cubeRetriever.getCubeInfo(postrel.remoteKey)
         .then((info: CubeInfo): Promise<void> => {
           if (info) return parsePost(info);
           if (this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
+
+          // A still-advertised post remains useful while this Identity is
+          // open. Keep this wait out of the initial parse's promise so loading
+          // can finish even when the network stays unavailable.
           const controller: AbortController = new AbortController();
+          // Replacing an older wait prevents duplicate background requests
+          // from accumulating for the same key.
           this.postRetrievals.get(postrel.remoteKeyString)?.abort();
           this.postRetrievals.set(postrel.remoteKeyString, controller);
           const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
@@ -1432,6 +1447,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
             .catch((error: unknown): void => {
               logger.warn(`Identity: Could not resume parsing post ${postrel.remoteKeyString}: ${error}`);
             }).finally((): void => {
+              // Do not remove a newer request for this key when an older one
+              // finishes after it was replaced.
               if (this.postRetrievals.get(postrel.remoteKeyString) === controller) this.postRetrievals.delete(postrel.remoteKeyString);
             });
         });
