@@ -1,4 +1,4 @@
-import { retrySignal } from "../../cube/retrievalLifetime";
+import { retrySignal } from "../../cube/cubeRetrievalUtil";
 import type { CubeInfo } from "../../cube/cubeInfo";
 import type { CubeStore } from "../../cube/cubeStore";
 import type { CoreCube } from "../../cube/coreCube";

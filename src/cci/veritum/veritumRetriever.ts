@@ -9,7 +9,7 @@ import type { CubeRetrievalInterface } from "../../core/cube/cubeRetrieval.defin
 import type { Cube } from "../cube/cube";
 
 import { Settings } from "../../core/settings";
-import { retrySignal } from "../../core/cube/retrievalLifetime";
+import { retrySignal } from "../../core/cube/cubeRetrievalUtil";
 import { keyVariants } from "../../core/cube/keyUtil";
 import { logger } from "../../core/logger";
 import { CancellableGenerator } from "../../core/helpers/asyncGenerators";

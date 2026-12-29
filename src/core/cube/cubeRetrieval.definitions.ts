@@ -5,7 +5,7 @@ import type { CubeStore } from "./cubeStore";
 import type { CoreVeritable } from "./coreVeritable.definition";
 import type { Sublevels } from "./levelBackend";
 
-import type { RetrievalLifetime } from "./retrievalLifetime";
+import type { RetrievalLifetime } from "./cubeRetrievalUtil";
 import type { EventEmitter } from "events";
 
 /** Options shared by local and network reads. */

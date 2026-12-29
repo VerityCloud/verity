@@ -21,7 +21,7 @@ import { WeakValueMap } from "weakref";
 import { Buffer } from "buffer";
 import { CubeEmitterEvents, CubeRetrievalInterface, CubeEmitter, CubeIteratorOptions, CubeIteratorOptionsSublevel } from "./cubeRetrieval.definitions";
 import type { CubeRetrievalOptions } from "./cubeRetrieval.definitions";
-import { CubeWaiters, retrySignal } from "./retrievalLifetime";
+import { CubeWaiters, retrySignal } from "./cubeRetrievalUtil";
 
 // TODO: we need to be able to pin certain cubes
 // to prevent them from being pruned. This may be used to preserve cubes

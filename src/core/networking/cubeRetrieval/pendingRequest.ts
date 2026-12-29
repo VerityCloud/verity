@@ -1,6 +1,6 @@
 import { CubeKey } from "../../cube/coreCube.definitions";
 import { CubeInfo } from "../../cube/cubeInfo";
-import { CubeWaiters } from "../../cube/retrievalLifetime";
+import { CubeWaiters } from "../../cube/cubeRetrievalUtil";
 import { Settings } from "../../settings";
 import { SubscriptionConfirmationMessage } from "../networkMessage";
 import { NetworkPeerIf } from "../networkPeerIf";
