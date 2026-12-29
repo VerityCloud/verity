@@ -362,26 +362,27 @@ export class VeritumRetriever
     // want to retrieve the full notification Veritum, and immediately yield
     // it once it arrives.
 
-    // Keep each notification's full-record retrieval independent. Finite reads
-    // use bounded concurrency; persistent reads keep scanning roots so one
-    // missing continuation cannot block later notifications.
+    // We'll use a set to store pending retrievals of remaining chunks,
+    // which are the retrievals initiated after we received the corresponding
+    // root chunks.
     const pending = new Set<Promise<Veritum>>();
     const concurrencyLimit = 10; // TODO parametrise
-    const closed: AbortController = new AbortController();
 
-    // Let this iterator own the persistent child requests it starts. Closing
-    // the iterator then releases those requests along with caller shutdown.
-    const lifetime: AbortSignal = options.retryUntil
+    // Let this iterator (i.e. this getNotifications() call) own any
+    // network requests it started.
+    // Closing the iterator shall abort pending requests.
+    const closed: AbortController = new AbortController();
+    const abortNetworkRequests: AbortSignal = options.retryUntil
       ? AbortSignal.any([closed.signal, retrySignal(options.retryUntil), this.abortOnShutdown.signal])
       : undefined;
 
-    // Retain the original promise with each result so the completed retrieval
-    // can be removed from the pending set after it is yielded.
+    // Helper function to wrap a promise so that it resolves to a tuple of
+    // [result, originalPromise]. We use this to remove the promise from the
+    // pending set once it has been handled (i.e. the Veritum has been yielded).
     const wrapPromise = (p: Promise<Veritum>): Promise<[Veritum, Promise<Veritum>]> =>
       p.then((value) => [value, p] as [Veritum, Promise<Veritum>]);
 
-    // Yield whichever complete notification finishes first, then clear its
-    // pending entry before waiting for another result.
+    // Helper function to yield one notification Veritum as soon as we have it in full.
     async function yieldOne(retriever: VeritumRetriever): Promise<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>> {
       // Wait for the fastest promise in the pending set.
       // Wrap each pending promise so that it resolves with a tuple [value, originalPromise].
@@ -398,7 +399,7 @@ export class VeritumRetriever
         // Start retrieving the remaining chunks immediately.
         const task = (async () => {
           const key = await rootChunk.getKey();
-          return this.getVeritum(key, { retryUntil: lifetime } as GetCubeOptionsT);
+          return this.getVeritum(key, { retryUntil: abortNetworkRequests } as GetCubeOptionsT);
         })();
         pending.add(task);
 
@@ -406,7 +407,7 @@ export class VeritumRetriever
         // because the earliest missing continuations may never arrive.
         // Persistent mode leaves one task per seen root until completion or
         // iterator cancellation, which is needed to avoid blocking later roots.
-        if (!lifetime && pending.size >= concurrencyLimit) {
+        if (!abortNetworkRequests && pending.size >= concurrencyLimit) {
           yield await yieldOne(this);
         }
       }
@@ -416,8 +417,9 @@ export class VeritumRetriever
         yield await yieldOne(this);
       }
     } finally {
-      // Only persistent reads use this combined signal; finite child reads
-      // keep their own ordinary deadlines.
+      // Before closing the iterator for any reason (i.e. before leaving this function),
+      // cancel any remaining network requests.
+      // Note: Only persistent reads (i.e. using options.retryUntil) use this signal
       closed.abort();
     }
   }
