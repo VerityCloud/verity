@@ -62,7 +62,6 @@ it('recovers the rest of the post list after a missing post becomes available', 
     }, { timeout: 3000 });
     await remote.cubeStore.addCube(missing);
     await vi.waitFor((): void => { expect(ui.identity?.key).toEqual(author.key); }, { timeout: 3000 });
-    await ui.identity.initiallyParsed;
     await ui.identity.fullyParsed;
     await vi.waitFor((): void => { expect(ui.identity.hasPost(olderKey)).toBe(true); }, { timeout: 3000 });
     expect(ui.identity.getPostCount()).toBe(2);

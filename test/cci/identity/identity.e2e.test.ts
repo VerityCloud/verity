@@ -194,6 +194,11 @@ describe('Identity: end-to-end tests', () => {
 
       // verify all indirect subscriptions are correctly recognized as within
       // this user's web of trust
+      // Wait for each retrieved Identity's extension Cubes before taking the snapshot.
+      for (const key of testSubs) {
+        const subscription: Identity = await restored.getPublicSubscriptionIdentity(key);
+        if (subscription) await subscription.fullyParsed;
+      }
       const restoredWot: Set<string> = await restored.recursiveWebOfSubscriptions(1);
       for (let i=0; i<testSubSubs.length; i++) {
         expect(restoredWot).toContainEqual(keyVariants(testSubSubs[i]).keyString);
