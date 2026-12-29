@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CubeKey } from "../../src/core/cube/coreCube.definitions";
 import { CubeInfo } from "../../src/core/cube/cubeInfo";
 import { CubeStore } from "../../src/core/cube/cubeStore";
-import { untilCollected } from "../../src/core/cube/cubeRetrievalUtil";
+import { combineAbortSignals, untilCollected } from "../../src/core/cube/cubeRetrievalUtil";
 import { RequestScheduler } from "../../src/core/networking/cubeRetrieval/requestScheduler";
 import { RoundrobinStrategy } from "../../src/core/networking/cubeRetrieval/requestStrategy";
 import { NetConstants } from "../../src/core/networking/networkDefinitions";
@@ -36,6 +36,25 @@ describe('persistent Cube scheduling', () => {
     peer = new DummyNetworkPeer(manager, undefined, store, { networkTimeoutMillis: 5 });
     manager.outgoingPeers = [peer];
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  });
+
+  /**
+   * A retrieval handle can end when either its own owner or the enclosing
+   * retriever shuts down. The combined signal must also reflect a lifetime
+   * that had already ended before the handle was created.
+   */
+  it('combines active and already-aborted retrieval lifetimes', () => {
+    const owner: AbortController = new AbortController();
+    const retriever: AbortController = new AbortController();
+    const combined: AbortSignal = combineAbortSignals([owner.signal, retriever.signal]);
+
+    expect(combined.aborted).toBe(false);
+    retriever.abort();
+    expect(combined.aborted).toBe(true);
+
+    const alreadyClosed: AbortController = new AbortController();
+    alreadyClosed.abort();
+    expect(combineAbortSignals([owner.signal, alreadyClosed.signal]).aborted).toBe(true);
   });
 
   afterEach(async () => {
