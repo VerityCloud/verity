@@ -9,6 +9,9 @@ const shutdownSignals: WeakMap<Promise<unknown>, AbortSignal> = new WeakMap();
 /** Convert both forms of shutdown to a detachable cancellation listener. */
 export function retrySignal(until?: RetrievalLifetime): AbortSignal | undefined {
   if (!until || 'aborted' in until) return until as AbortSignal | undefined;
+
+  // Reuse a single abort signal for each shutdown promise. Modules can pass
+  // the same promise to many retrievals without adding duplicate handlers.
   let signal: AbortSignal = shutdownSignals.get(until);
   if (!signal) {
     const controller: AbortController = new AbortController();
@@ -30,6 +33,9 @@ const collected: FinalizationRegistry<AbortController> =
  * out of pending callbacks or it cannot be collected. Prefer explicit shutdown.
  */
 export function untilCollected(owner: object): AbortSignal {
+
+  // The weak map lets an owner reuse its signal without keeping that owner
+  // alive; the finalizer holds only the controller needed to cancel the work.
   let signal: AbortSignal = ownerSignals.get(owner);
   if (!signal) {
     const controller: AbortController = new AbortController();
@@ -52,6 +58,9 @@ export class CubeWaiters {
   wait(signal?: AbortSignal, timeout?: number): Promise<CubeInfo> {
     return new Promise<CubeInfo>((resolve): void => {
       let timer: ReturnType<typeof setTimeout>;
+
+      // Each caller can leave on its own. When the last caller leaves, release
+      // the shared local or network request as well.
       const cancel = (): void => finish();
       const finish = (info?: CubeInfo): void => {
         if (!this.listeners.delete(finish)) return;
@@ -61,6 +70,9 @@ export class CubeWaiters {
         resolve(info);
       };
       this.listeners.add(finish);
+
+      // A persistent lifetime replaces the ordinary timeout; a pre-aborted
+      // lifetime settles immediately without scheduling any work.
       if (signal?.aborted) cancel();
       else if (signal) signal.addEventListener('abort', cancel);
       else if (timeout > 0) timer = setTimeout(cancel, timeout);

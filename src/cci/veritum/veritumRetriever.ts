@@ -68,6 +68,9 @@ export class VeritumRetriever
   /** Preserve ordinary bounded reads and scope persistent reads to this retriever. */
   private scoped<T extends CubeRequestOptions>(options: T): T {
     if (!options?.retryUntil) return options;
+
+    // Combine the caller's lifetime with this retriever's lifetime so closing
+    // the retriever releases its share without cancelling other retrievers.
     return { ...options, retryUntil: AbortSignal.any([
       this.lifetime.signal, retrySignal(options.retryUntil),
     ]) };
@@ -112,7 +115,8 @@ export class VeritumRetriever
     // set default options
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
 
-    // Fire retrieval
+    // Scope persistent work to this retriever, then choose local or network
+    // retrieval according to the caller's requested source.
     options = this.scoped(options);
     const cubePromise: Promise<cubeClass> =
       options.localOnly
@@ -207,8 +211,8 @@ export class VeritumRetriever
     if (options.localOnly) {
       chunks = await this.localChunks(key, this.scoped(options));
     } else {
-      // The generator can yield a prefix before cancellation. Never present
-      // that prefix as a complete record.
+      // Collect the continuation chain and check its completion result. A
+      // cancelled or timed-out chain must not be reconstructed from a prefix.
       const chain: AsyncGenerator<Cube, boolean> = this.getContinuationChunks(key, options);
       let step: IteratorResult<Cube, boolean> = await chain.next();
       while (step.done === false) {
@@ -218,8 +222,8 @@ export class VeritumRetriever
       if (!step.value) chunks = [];
     }
 
-    // If auto-decryption was requested, prepare the necessary params
-    // for decryption
+    // Resolve the optional decryption key after retrieval, so failed or
+    // incomplete chains never reach the decoder as partial input.
     let recipientPrivateKey: Buffer = undefined;
     if (options?.recipient) {
       if (options.recipient instanceof Identity) {
@@ -350,23 +354,26 @@ export class VeritumRetriever
     // want to retrieve the full notification Veritum, and immediately yield
     // it once it arrives.
 
-    // We'll use a set to store pending retrievals of remaining chunks,
-    // which are the retrievals initiated after we received the corresponding
-    // root chunks.
+    // Keep each notification's full-record retrieval independent. Finite reads
+    // use bounded concurrency; persistent reads keep scanning roots so one
+    // missing continuation cannot block later notifications.
     const pending = new Set<Promise<Veritum>>();
     const concurrencyLimit = 10; // TODO parametrise
     const closed: AbortController = new AbortController();
+
+    // Let this iterator own the persistent child requests it starts. Closing
+    // the iterator then releases those requests along with caller shutdown.
     const lifetime: AbortSignal = options.retryUntil
       ? AbortSignal.any([closed.signal, retrySignal(options.retryUntil), this.lifetime.signal])
       : undefined;
 
-    // Helper function to wrap a promise so that it resolves to a tuple of
-    // [result, originalPromise]. We use this to remove the promise from the
-    // pending set once it has been handled (i.e. the Veritum has been yielded).
+    // Retain the original promise with each result so the completed retrieval
+    // can be removed from the pending set after it is yielded.
     const wrapPromise = (p: Promise<Veritum>): Promise<[Veritum, Promise<Veritum>]> =>
       p.then((value) => [value, p] as [Veritum, Promise<Veritum>]);
 
-    // Helper function to yield one notification Veritum as soon as we have it in full.
+    // Yield whichever complete notification finishes first, then clear its
+    // pending entry before waiting for another result.
     async function yieldOne(retriever: VeritumRetriever): Promise<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>> {
       // Wait for the fastest promise in the pending set.
       // Wrap each pending promise so that it resolves with a tuple [value, originalPromise].
@@ -389,6 +396,8 @@ export class VeritumRetriever
 
         // Finite retrievals use backpressure; persistent ones must keep scanning
         // because the earliest missing continuations may never arrive.
+        // Persistent mode leaves one task per seen root until completion or
+        // iterator cancellation, which is needed to avoid blocking later roots.
         if (!lifetime && pending.size >= concurrencyLimit) {
           yield await yieldOne(this);
         }
@@ -399,6 +408,8 @@ export class VeritumRetriever
         yield await yieldOne(this);
       }
     } finally {
+      // Only persistent reads use this combined signal; finite child reads
+      // keep their own ordinary deadlines.
       closed.abort();
     }
   }
@@ -595,6 +606,8 @@ export class VeritumRetriever
     key: CubeKey | string,
     options: CubeRequestOptions|GetCubeOptionsT = {},  // undefined = will use RequestScheduler's default
   ): AsyncGenerator<Cube, boolean, void> {
+    // Give the whole chain one deadline for ordinary reads. Persistent reads
+    // replace that deadline with the caller's lifetime and retriever shutdown.
     const scheduler: RequestScheduler = this.cubeRetriever['requestScheduler'];
     const timeout: number = options.timeout ?? scheduler?.options.requestTimeout ?? Settings.CUBE_REQUEST_TIMEOUT;
     const deadline: number = options.retryUntil || !timeout ? Infinity : Date.now() + timeout;
@@ -604,14 +617,17 @@ export class VeritumRetriever
     else if (timeout > 0) signals.push(AbortSignal.timeout(timeout));
     const signal: AbortSignal = AbortSignal.any(signals);
 
-    // Queue sibling reads in parallel, in wire order. Each key gets a single
-    // slot even if an untrusted chunk links to an ancestor or repeats a link.
+    // Follow continuation links in their stored order while starting sibling
+    // reads as soon as their parent arrives. Track keys before starting reads
+    // so cycles and duplicate links cannot create repeated requests.
     const queued: Set<string> = new Set();
     const pending: Promise<Cube>[] = [];
     const enqueue = (next: CubeKey | string): void => {
       const id: string = keyVariants(next).keyString;
       if (queued.has(id)) return;
       queued.add(id);
+      // Give each finite read only the chain's remaining budget. A direct
+      // CubeStore snapshot stays a one-shot lookup unless retryUntil was asked for.
       const remaining: number = deadline === Infinity ? timeout : Math.max(1, deadline - Date.now());
       pending.push(this.cubeRetriever.getCube<Cube>(next, {
         ...options, timeout: remaining,
@@ -620,6 +636,9 @@ export class VeritumRetriever
     };
 
     try {
+      // Start at the requested root and walk the growing queue in continuation
+      // order. The generator's return value distinguishes a full chain from a
+      // missing chunk or an ended lifetime.
       enqueue(key);
       for (const read of pending) {
         const chunk: Cube = await read;

@@ -156,17 +156,22 @@ export class RequestScheduler implements Shuttable {
     keyInput: CubeKey | string,
     options: CubeRequestOptions = {},
   ): Promise<CubeInfo> {
-    // do not accept any calls if this scheduler has already been shut down
+    // Reject work before creating request state when the scheduler or caller
+    // has already ended its lifetime.
     if (this._shutdown) return Promise.resolve(undefined);
     const signal: AbortSignal = retrySignal(options.retryUntil);
     if (signal?.aborted) return Promise.resolve(undefined);
+
+    // Normalize the key and validate an optional explicit destination before
+    // looking for a request that can be shared.
     const { keyString, binaryKey } = keyVariants(keyInput);
     const peer: NetworkPeerIf = options.requestFrom;
     if (Settings.RUNTIME_ASSERTIONS && peer && !peer.valid()) {
       throw new NetworkPeerError("RequestScheduler.requestCube(): Invalid peer selected for Cube request");
     }
 
-    // Share attempts only when the caller's choice of peer also matches.
+    // Share work only with callers making the same peer choice. A general
+    // request must remain free to choose a different online peer.
     const timeout: number = options.timeout ?? this.options.requestTimeout;
     const peerId: string = peer?.idString;
     let group: Map<string, ScheduledCubeRequest> = this.requestedCubes.get(keyString);
@@ -174,6 +179,7 @@ export class RequestScheduler implements Shuttable {
     const existing: ScheduledCubeRequest = group.get(peerId);
     if (existing) return existing.waiters.wait(signal, timeout);
 
+    // Track a new request until its callers leave or a matching Cube arrives.
     const req: ScheduledCubeRequest = new ScheduledCubeRequest(binaryKey as CubeKey, peer, (): void => {
       this.fresh.delete(req);
       this.retries.delete(req);
@@ -182,6 +188,8 @@ export class RequestScheduler implements Shuttable {
     });
     group.set(peerId, req);
     const result: Promise<CubeInfo> = req.waiters.wait(signal, timeout);
+    // Directed requests retain their explicit destination. General requests
+    // enter the shared queue so the scheduler can batch and rotate them.
     if (peer) {
       // Preserve immediate directed requests, but batch all subsequent attempts.
       this.sendBatch(peer, [req]);
@@ -194,6 +202,8 @@ export class RequestScheduler implements Shuttable {
 
   /** Only timed-out, still wanted keys become eligible for another message. */
   private sendBatch(peer: NetworkPeerIf, requests: ScheduledCubeRequest[]): void {
+    // Start one network timeout monitor per requested key. A timeout only
+    // requeues work that still has at least one active caller.
     const keys: CubeKey[] = [];
     for (const req of requests) {
       keys.push(req.sup.key as CubeKey);
@@ -850,6 +860,8 @@ export class RequestScheduler implements Shuttable {
       Array.from(this.requestedNotifications.values()).some((req: CubeRequest): boolean => !req.settled);
     if (!this.fresh.size && !this.retries.size && !notificationsPending) return;
 
+    // Select a destination only when there is an online peer. Keep scheduling
+    // while offline so queued requests resume when connectivity returns.
     const peers: NetworkPeerIf[] = this.networkManager.onlinePeers;
     // Some selection strategies require a nonempty peer list. Keep the queue
     // alive while offline even if no connection event wakes us up.
@@ -863,6 +875,9 @@ export class RequestScheduler implements Shuttable {
     const retryLimit: number = Math.max(1, Math.floor(capacity / 4));
     const batches: Map<NetworkPeerIf, ScheduledCubeRequest[]> = new Map();
     let count: number = 0;
+
+    // Give the oldest eligible retries a fixed share of this turn. Requests
+    // tied to an offline peer stay queued while other peers continue.
     for (const req of this.retries) {
       if (count >= retryLimit) break;
       const peer: NetworkPeerIf = req.requestFrom ?? peerSelected;
@@ -872,6 +887,9 @@ export class RequestScheduler implements Shuttable {
       this.retries.delete(req);
       count++;
     }
+
+    // Use the rest of the message for first attempts. This leaves fresh
+    // requests room under retry pressure and drains fresh overflow promptly.
     if (!batches.has(peerSelected)) batches.set(peerSelected, []);
     const batch: ScheduledCubeRequest[] = batches.get(peerSelected);
     for (const req of this.fresh) {
@@ -884,11 +902,13 @@ export class RequestScheduler implements Shuttable {
       if (requests.length) this.sendBatch(peer, requests);
     }
 
-    // Drain overflow promptly. Retries alone run at the ordinary interval.
+    // Schedule another turn only while work remains. First attempts drain
+    // quickly; retries return at the normal request interval.
     if (this.fresh.size) this.scheduleCubeRequest(this.options.interactiveRequestDelay);
     else if (this.retries.size) this.scheduleCubeRequest();
 
-    // request notifications
+    // Request notification keys in their existing mode, sharing the peer
+    // selected for this scheduler turn.
     const notificationKeys: NotificationKey[] = [];
     for (const [keystring, req] of this.requestedNotifications) {
       if (notificationKeys.length >= NetConstants.MAX_CUBES_PER_MESSAGE) break;
