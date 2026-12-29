@@ -396,8 +396,14 @@ another. Pass it in all `IdentityOptions` where an API constructs identities.
 After direct Identity mutations, await `identity.store()`. Cockpit already does
 this when indexing a published post. Do not alter password-hardness or key
 derivation contexts after deployment: doing so changes derived identities.
-Avoid awaiting `fullyParsed` on latency-sensitive production paths; extension
-retrieval may require multiple network timeouts.
+`initiallyParsed` resolves after the bounded first pass has loaded the Identity
+and processed the references it could retrieve. Missing posts and subscription
+index Cubes continue to load in the background. `fullyParsed` resolves only
+after every advertised post, recursive post reference, and subscription index
+Cube has been retrieved and parsed; it can remain pending indefinitely while
+any required Cube is unavailable. `Identity.Construct()` keeps its full-parse
+contract, so use an `Identity` instance's `initiallyParsed` promise when startup
+should not wait for missing Cubes.
 
 ### Posts and subscriptions
 

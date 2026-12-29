@@ -241,7 +241,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   ): Promise<Identity> {
     await sodium.ready;
     const id = new Identity(cubeStoreOrRetriever, mucOrMasterkey, options);
-    // TODO: Production code should never await fullyParsed; return id instead.
+    // Preserve Construct's full-parse contract. Callers that need the Identity
+    // sooner can use the constructor and await initiallyParsed instead.
     return id.fullyParsed;
   }
 
@@ -342,6 +343,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** Cancel background discovery when an advertised post is removed. */
   private readonly postRetrievals: Map<string, AbortController> = new Map();
+  /** Active retries for subscription index Cubes referenced during parsing. */
+  private readonly subscriptionIndexRetrievals: Map<string, AbortController> = new Map();
 
   /**
    * Subscriptions of other identities which are publicly visible to other users.
@@ -366,19 +369,53 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   private makeMucPromise: Promise<Cube> = undefined;
 
   /**
-   * A promise which will resolve once this Identity has been fully parsed,
-   * i.e. all extension Cubes have been loaded and processed.
-   * @deprecated Marked pseudo-deprecated as you should usually NOT await this
-   * in production code, as retrieving all extension Cubes can take a long time,
-   * and if some of them are missing for any reason this promise will not
-   * resolve until all requests have timed out (and there may be many
-   * subsequent/non-parallel ones, so those timeouts may sum up substantially).
+   * Resolves after the initial bounded pass has loaded the Identity and listed
+   * its advertised posts. Missing extension Cubes continue to parse in the
+   * background.
+   */
+  get initiallyParsed(): Promise<Identity> { return this._initiallyParsed }
+  private initiallyParsedPromiseResolve: (identity: Identity) => void;
+  private _initiallyParsed: Promise<Identity> = new Promise<Identity>(resolve => {
+    this.initiallyParsedPromiseResolve = resolve;
+  });
+
+  /**
+   * Resolves after all advertised posts, recursive post references, and
+   * subscription index Cubes have been retrieved and parsed. If a required
+   * Cube remains unavailable, this promise can stay pending indefinitely.
+   * @deprecated Prefer initiallyParsed for startup paths that should not wait
+   * for every required Cube to become available.
    **/
   get fullyParsed(): Promise<Identity> { return this._fullyParsed }
-  private fullyParsedPromiseResolve: Function;
+  private fullyParsedPromiseResolve: (identity: Identity) => void;
   private _fullyParsed: Promise<Identity> = new Promise<Identity>( resolve => {
     this.fullyParsedPromiseResolve = resolve;
   });
+
+  /** True after the bounded root and first extension pass has completed. */
+  private initialParseComplete: boolean = false;
+  /** Prevent duplicate resolution when multiple background branches finish. */
+  private fullyParsedResolved: boolean = false;
+
+  /** Mark the initial state as usable and resolve full parsing if no extension waits remain. */
+  private finishInitialParse(): void {
+    this.initialParseComplete = true;
+    this.initiallyParsedPromiseResolve(this);
+    this.resolveFullyParsedIfReady();
+  }
+
+  /** Complete fullyParsed only after the initial pass and every active extension wait. */
+  private resolveFullyParsedIfReady(): void {
+    if (
+      !this.initialParseComplete ||
+      this.shuttingDown ||
+      this.postRetrievals.size > 0 ||
+      this.subscriptionIndexRetrievals.size > 0 ||
+      this.fullyParsedResolved
+    ) return;
+    this.fullyParsedResolved = true;
+    this.fullyParsedPromiseResolve(this);
+  }
 
   get identityStore(): IdentityStore { return this.options.identityStore }
 
@@ -431,7 +468,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     if (mucOrMasterkey instanceof CoreCube) {  // checking for the more generic Cube instead of cciCube as this is the more correct branch compared to handling this as a KeyPair (also Cube subclass handling is not completely clean yet throughout our codebase)
       this.demarshall(mucOrMasterkey).then(() => {
         // TODO: this makes little sense outside of synthetic tests, see discussion in parseMuc() jsdoc
-        this.fullyParsedPromiseResolve(this)
+        this.finishInitialParse();
     });
     } else {  // create new Identity
       if (Settings.RUNTIME_ASSERTIONS && !(Buffer.isBuffer(mucOrMasterkey))) {
@@ -446,7 +483,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       );
       this.deriveEncryptionKeys();  // must be called after MUC creation as it sets a MUC field
-      this.fullyParsedPromiseResolve(this);
+      this.finishInitialParse();
     }
 
     // Subscribe to remote Identity updates (i.e. same user using multiple devices)
@@ -554,6 +591,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     // descendants; the Identity itself can remain active.
     this.postRetrievals.get(key.keyString)?.abort();
     this.postRetrievals.delete(key.keyString);
+    this.resolveFullyParsedIfReady();
   }
 
   addPublicSubscription(remoteIdentity: CubeKey | string | Identity): Promise<void> {
@@ -1090,6 +1128,12 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   shutdown(): Promise<void> {
     // mark myself as shutting down
     this._shutdown = true;
+    // Cancel ongoing extension discovery. The full-parse promise intentionally
+    // stays pending because a closed Identity can no longer finish its work.
+    for (const controller of this.postRetrievals.values()) controller.abort();
+    for (const controller of this.subscriptionIndexRetrievals.values()) controller.abort();
+    this.postRetrievals.clear();
+    this.subscriptionIndexRetrievals.clear();
     // cancel event subscriptions
     this.cubeStore?.removeListener("cubeAdded", this.mergeRemoteChanges);
     // TODO cancel subscriptions with my subscribed Identites
@@ -1242,13 +1286,11 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
           muc.cubeType !== CubeType.PMUC_NOTIFY
       ) {
         logger.error("Identity.demarshall(): Supplied Cube is not mutable/signed; thus not a valid Identity root.");
-        this.fullyParsedPromiseResolve(this);
         return;
       }
 
       if (this.key !== undefined && !this.key.equals(muc.publicKey)) {
         logger.error("Identity.demarshall(): Supplied Cube has wrong key");
-        this.fullyParsedPromiseResolve(this);
         return;
       }
     }
@@ -1362,10 +1404,38 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     const furtherIndices = fields.getRelationships(
       RelationshipType.SUBSCRIPTION_RECOMMENDATION_INDEX);
     for (const furtherIndex of furtherIndices) {
-      const furtherCube: CoreCube = await this.cubeRetriever.getCube(furtherIndex.remoteKey);
-      if (furtherCube) {
+      const indexKeyString: string = furtherIndex.remoteKeyString;
+      if (this.subscriptionIndexRetrievals.has(indexKeyString)) continue;
+
+      // Parse an available index during the initial pass. If it is missing,
+      // keep following it in the background for as long as this Identity lives.
+      const furtherCubeInfo: CubeInfo = await this.cubeRetriever.getCubeInfo(furtherIndex.remoteKey);
+      if (furtherCubeInfo) {
+        const furtherCube: CoreCube = furtherCubeInfo.getCube();
         await this.recursiveDemarshallPublicSubscriptions(furtherCube as Cube, alreadyTraversedCubes);
+        continue;
       }
+
+      if (this.shuttingDown) continue;
+
+      // Keep every unresolved extension in fullyParsed until its Cube and
+      // recursively linked subscription indexes have all been parsed.
+      const controller: AbortController = new AbortController();
+      this.subscriptionIndexRetrievals.set(indexKeyString, controller);
+      const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
+      void this.cubeRetriever.getCubeInfo(furtherIndex.remoteKey, { retryUntil: lifetime })
+        .then(async (info: CubeInfo): Promise<void> => {
+          if (!info) return;
+          await this.recursiveDemarshallPublicSubscriptions(info.getCube() as Cube, alreadyTraversedCubes);
+          // A replaced retry may own this key now, so only its owner may clear it.
+          if (this.subscriptionIndexRetrievals.get(indexKeyString) === controller) {
+            this.subscriptionIndexRetrievals.delete(indexKeyString);
+            this.resolveFullyParsedIfReady();
+          }
+        })
+        .catch((error: unknown): void => {
+          logger.warn(`Identity: Could not resume parsing subscription index ${indexKeyString}: ${error}`);
+        });
     }
   }
 
@@ -1427,7 +1497,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       if (!this.addPost(postrel.remoteKey)) return;  // if this fails something's seriously wrong
 
       // Parse available posts as part of the initial pass. Keep missing posts
-      // out of fullyParsed's wait and resume their branch in the background.
+      // out of initiallyParsed's wait and resume their branch in the background.
       const parsePost = (info: CubeInfo): Promise<void> => {
         if (!info || this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
         return this.recursiveDemarshallPostReferences(info.getCube(), alreadyTraversedCubes);
@@ -1440,8 +1510,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
           if (this.shuttingDown || !this.hasPost(postrel.remoteKey)) return;
 
           // A still-advertised post remains useful while this Identity is
-          // open. Keep this wait out of the initial parse's promise so loading
-          // can finish even when the network stays unavailable.
+          // open. Keep this wait out of the initial parse's promise, but retain
+          // it in fullyParsed until the post and its descendants are processed.
           const controller: AbortController = new AbortController();
           // Replacing an older wait prevents duplicate background requests
           // from accumulating for the same key.
@@ -1449,13 +1519,19 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
           this.postRetrievals.set(postrel.remoteKeyString, controller);
           const lifetime: AbortSignal = AbortSignal.any([controller.signal, retrySignal(this.shutdownPromise)]);
           void this.cubeRetriever.getCubeInfo(postrel.remoteKey, { retryUntil: lifetime })
-            .then(parsePost)
+            .then((info: CubeInfo): Promise<void> => {
+              if (!info) return;
+              return parsePost(info).then((): void => {
+                // A successfully parsed branch is complete. If it was removed
+                // or replaced while loading, leave its newer state untouched.
+                if (this.postRetrievals.get(postrel.remoteKeyString) === controller) {
+                  this.postRetrievals.delete(postrel.remoteKeyString);
+                  this.resolveFullyParsedIfReady();
+                }
+              });
+            })
             .catch((error: unknown): void => {
               logger.warn(`Identity: Could not resume parsing post ${postrel.remoteKeyString}: ${error}`);
-            }).finally((): void => {
-              // Do not remove a newer request for this key when an older one
-              // finishes after it was replaced.
-              if (this.postRetrievals.get(postrel.remoteKeyString) === controller) this.postRetrievals.delete(postrel.remoteKeyString);
             });
         });
       retPromises.push(recursionPromise);
