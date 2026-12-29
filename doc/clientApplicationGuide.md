@@ -318,6 +318,12 @@ from `verity/core/cube/retrievalLifetime`. This is best effort. JavaScript
 does not guarantee when finalizers run, and a pending callback that captures
 the owner can keep it alive. Prefer explicit shutdown whenever possible.
 
+When a caller needs a bounded first lookup and a persistent fallback, use
+`RetryingCubeInfoRetrieval` from `verity/core/cube/cubeRetrievalUtil`. Its
+`initial` promise reports the first lookup; `untilAvailable()` returns that
+CubeInfo if it arrived or keeps retrying after a miss. Call `cancel()` to stop
+that handle's retry, while `retryUntil` can also tie it to the caller's lifetime.
+
 ### Linked records
 
 Use `metadata: true` when the caller needs retrieval enhancements rather than

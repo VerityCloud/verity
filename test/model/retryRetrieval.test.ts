@@ -11,6 +11,7 @@ import { VerityNode } from "../../src/cci/verityNode";
 import { CubeKey, CubeType, NotificationKey } from "../../src/core/cube/coreCube.definitions";
 import { CubeInfo } from "../../src/core/cube/cubeInfo";
 import { CubeRetrievalInterface } from "../../src/core/cube/cubeRetrieval.definitions";
+import { RetryingCubeInfoRetrieval } from "../../src/core/cube/cubeRetrievalUtil";
 import { RequestScheduler } from "../../src/core/networking/cubeRetrieval/requestScheduler";
 import { testCciOptions, tooLong } from "../cci/testcci.definitions";
 
@@ -115,6 +116,44 @@ describe('retrieval lifetime', () => {
     expect(scheduler.cubeAlreadyRequested(missing)).toBe(false);
     await node.shutdown();
     await expect(waiting).resolves.toBeUndefined();
+  });
+
+  /**
+   * A caller first checks the local store and gets a finite miss. Calling
+   * untilAvailable() then waits for a later local add, and repeated calls share
+   * that same waiter instead of registering duplicate retrievals.
+   *
+   * Consumers need both milestones so they can remain responsive while keeping
+   * a single cancellable path open for data that appears later.
+   */
+  it('shares one retry after a finite CubeInfo miss', async () => {
+    const cube: Cube = Cube.Create({ ...testCciOptions, family: cciFamily,
+      fields: [VerityField.Payload('arrives later')] });
+    const key: CubeKey = await cube.getKey();
+    const retrieval: RetryingCubeInfoRetrieval = new RetryingCubeInfoRetrieval(node.cubeStore, key);
+
+    await expect(retrieval.initial).resolves.toBeUndefined();
+    const untilAvailable: Promise<CubeInfo> = retrieval.untilAvailable();
+    expect(retrieval.untilAvailable()).toBe(untilAvailable);
+    await node.cubeStore.addCube(cube);
+    await expect(untilAvailable).resolves.toMatchObject({ key });
+
+    // The same reusable handle also accepts the CCI-facing Cockpit retriever.
+    const cockpitRead: RetryingCubeInfoRetrieval = new RetryingCubeInfoRetrieval(cockpit, key);
+    await expect(cockpitRead.initial).resolves.toMatchObject({ key });
+  });
+
+  /**
+   * A caller cancels after the finite lookup misses. The persistent local wait
+   * must settle promptly with no Cube, so an abandoned consumer does not leave
+   * a waiter registered in the store.
+   */
+  it('cancels its own retry after a finite CubeInfo miss', async () => {
+    const retrieval: RetryingCubeInfoRetrieval = new RetryingCubeInfoRetrieval(node.cubeStore, missing);
+    await expect(retrieval.initial).resolves.toBeUndefined();
+    const untilAvailable: Promise<CubeInfo> = retrieval.untilAvailable();
+    retrieval.cancel();
+    await expect(untilAvailable).resolves.toBeUndefined();
   });
 
   /**
