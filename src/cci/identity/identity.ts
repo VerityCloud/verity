@@ -1373,12 +1373,10 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
    * method returns; missing Cubes continue in the background.
    */
   private async retrieveExtensionCube(
-      key: CubeKey,
       keyString: string,
       pendingRetrievals: Map<string, RetryingCubeInfoRetrieval<any>>,
       shouldContinue: () => boolean,
       parse: (info: CubeInfo) => Promise<void>,
-      description: string,
   ): Promise<void> {
     // Reuse an existing lookup for the same key instead of opening a duplicate waiter.
     if (pendingRetrievals.has(keyString)) return;
@@ -1386,7 +1384,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     // Track the bounded read too, so another branch cannot start a second lookup
     // before this one either completes or becomes a persistent retry.
     const retrieval: RetryingCubeInfoRetrieval<any> = new RetryingCubeInfoRetrieval(
-      this.cubeRetriever, key, { retryUntil: this.shutdownPromise });
+      this.cubeRetriever, keyString, { retryUntil: this.shutdownPromise });
     pendingRetrievals.set(keyString, retrieval);
     const initialInfo: CubeInfo = await retrieval.initial;
 
@@ -1424,7 +1422,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       })
       .catch((error: unknown): void => {
-        logger.warn(`Identity: Could not resume parsing ${description} ${keyString}: ${error}`);
+        logger.warn(`Identity.retrieveExtensionCube(): Could not resume parsing ${keyString}: ${error}`);
       });
   }
 
@@ -1469,13 +1467,11 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     for (const furtherIndex of furtherIndices) {
       if (this.shuttingDown) break;
       await this.retrieveExtensionCube(
-        furtherIndex.remoteKey,
         furtherIndex.remoteKeyString,
         this.subscriptionIndexRetrievals,
         (): boolean => !this.shuttingDown,
         (info: CubeInfo): Promise<void> =>
           this.recursiveDemarshallPublicSubscriptions(info.getCube() as Cube, alreadyTraversedCubes),
-        "subscription index",
       );
     }
   }
@@ -1543,12 +1539,10 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         return this.recursiveDemarshallPostReferences(info.getCube(), alreadyTraversedCubes);
       };
       retPromises.push(this.retrieveExtensionCube(
-        postrel.remoteKey,
         postrel.remoteKeyString,
         this.postRetrievals,
         (): boolean => !this.shuttingDown && this.hasPost(postrel.remoteKey),
         parsePost,
-        "post",
       ));
     }
     return Promise.all(retPromises) as unknown as Promise<void>;  // HACKHACK typecast
