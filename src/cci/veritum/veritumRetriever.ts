@@ -62,17 +62,21 @@ export class VeritumRetriever
   <GetCubeOptionsT extends CubeRequestOptions = CubeRequestOptions>
   implements VeritumRetrievalInterface<GetCubeOptionsT>, Shuttable
 {
-  /** Cancel only this retriever's share of any underlying requests on shutdown. */
-  private readonly lifetime: AbortController = new AbortController();
+  /**
+   * Provide an AbortController screaming abort when we shut down
+   * (this is for retrieval retry cancellation)
+   **/
+  private readonly abortOnShutdown: AbortController = new AbortController();
 
-  /** Preserve ordinary bounded reads and scope persistent reads to this retriever. */
-  private scoped<T extends CubeRequestOptions>(options: T): T {
+  /** Merge defaults into passed options objects */
+  private amendDefaultOptions<T extends CubeRequestOptions>(options: T): T {
+    // all this currently applies to is managing scoped retries
     if (!options?.retryUntil) return options;
 
     // Combine the caller's lifetime with this retriever's lifetime so closing
     // the retriever releases its share without cancelling other retrievers.
     return { ...options, retryUntil: AbortSignal.any([
-      this.lifetime.signal, retrySignal(options.retryUntil),
+      this.abortOnShutdown.signal, retrySignal(options.retryUntil),
     ]) };
   }
 
@@ -84,7 +88,7 @@ export class VeritumRetriever
   get cubeStore(): CubeStore { return this.cubeRetriever.cubeStore }
 
   getCubeInfo(keyInput: CubeKey | string, options?: GetCubeOptionsT): Promise<CubeInfo> {
-    return this.cubeRetriever.getCubeInfo(keyInput, this.scoped(options));
+    return this.cubeRetriever.getCubeInfo(keyInput, this.amendDefaultOptions(options));
   }
 
   expectCube(keyInput: CubeKey | string): Promise<CubeInfo> {
@@ -117,7 +121,7 @@ export class VeritumRetriever
 
     // Scope persistent work to this retriever, then choose local or network
     // retrieval according to the caller's requested source.
-    options = this.scoped(options);
+    options = this.amendDefaultOptions(options);
     const cubePromise: Promise<cubeClass> =
       options.localOnly
         ? this.cubeStore.getCube<cubeClass>(key, options)
@@ -209,7 +213,7 @@ export class VeritumRetriever
     // Request this Veritum's chunk Cubes
     let chunks: Cube[] = [];
     if (options.localOnly) {
-      chunks = await this.localChunks(key, this.scoped(options));
+      chunks = await this.localChunks(key, this.amendDefaultOptions(options));
     } else {
       // Collect the continuation chain and check its completion result. A
       // cancelled or timed-out chain must not be reconstructed from a prefix.
@@ -364,7 +368,7 @@ export class VeritumRetriever
     // Let this iterator own the persistent child requests it starts. Closing
     // the iterator then releases those requests along with caller shutdown.
     const lifetime: AbortSignal = options.retryUntil
-      ? AbortSignal.any([closed.signal, retrySignal(options.retryUntil), this.lifetime.signal])
+      ? AbortSignal.any([closed.signal, retrySignal(options.retryUntil), this.abortOnShutdown.signal])
       : undefined;
 
     // Retain the original promise with each result so the completed retrieval
@@ -612,7 +616,7 @@ export class VeritumRetriever
     const timeout: number = options.timeout ?? scheduler?.options.requestTimeout ?? Settings.CUBE_REQUEST_TIMEOUT;
     const deadline: number = options.retryUntil || !timeout ? Infinity : Date.now() + timeout;
     const closed: AbortController = new AbortController();
-    const signals: AbortSignal[] = [this.lifetime.signal, closed.signal];
+    const signals: AbortSignal[] = [this.abortOnShutdown.signal, closed.signal];
     if (options.retryUntil) signals.push(retrySignal(options.retryUntil));
     else if (timeout > 0) signals.push(AbortSignal.timeout(timeout));
     const signal: AbortSignal = AbortSignal.any(signals);
@@ -702,7 +706,7 @@ export class VeritumRetriever
     new Promise(resolve => this.shutdownPromiseResolve = resolve);
   shutdown(): Promise<void> {
     this._shutdown = true;
-    this.lifetime.abort();
+    this.abortOnShutdown.abort();
     this.shutdownPromiseResolve();
     return this.shutdownPromise;
   }
