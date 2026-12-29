@@ -195,8 +195,9 @@ describe('RequestScheduler', () => {
 
         // Verify request round 3:
         const thirdTry: Promise<void> = req.nextTry.settledPromise;
-        // yield control to allow retry to execute
-        await new Promise(resolve => setTimeout(resolve, 100));
+        // Wait until the third attempt is actually sent before delivering its
+        // response; a fixed sleep can race the scheduler's batching delay.
+        await vi.waitFor((): void => { expect(reqPeer3).toHaveBeenCalledTimes(1); });
 
         // simulate successful network retrieval
         scheduler.handleCubesDelivered([await cube.getBinaryData()], dummyPeer3);
