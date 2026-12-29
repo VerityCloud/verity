@@ -114,6 +114,11 @@ export class CubeRequest extends PendingRequest<CubeInfo, CubeRequestSupplementa
 export class ScheduledCubeRequest extends CubeRequest {
   /** All active callers for this key and peer selection. */
   readonly waiters: CubeWaiters;
+  /** Attempt history and next eligible time, expressed as Unix seconds. */
+  attempts: number = 0;
+  firstFailureAt?: number;
+  lastAttemptAt: number = 0;
+  eligibleAt: number = 0;
 
   /** The wire request has no overall deadline of its own. */
   constructor(key: CubeKey, readonly requestFrom: NetworkPeerIf | undefined, remove: () => void) {
