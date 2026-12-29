@@ -12,6 +12,7 @@ import { logger } from "../../core/logger";
 import { Veritable } from "../cube/veritable.definition";
 import { Relationship, RelationshipType } from "../cube/relationship";
 import { Identity } from "./identity";
+import { validateIdentityRoot } from "./identityHelpers";
 import { verifyAuthorship } from "./identityUtil";
 
 export class IdentityStore implements Shuttable {
@@ -76,6 +77,12 @@ export class IdentityStore implements Shuttable {
         logger.trace(`IdentityStore.retrieveIdentity(): Cannot retrieve non-stored Identity ${key.keyString} because I could not retrieve its root Cube.`);
         return undefined;
       }
+      // A subscription can refer to an arbitrary Cube. Only Identity roots
+      // can be constructed and traversed as Identities.
+      if (!validateIdentityRoot(await muc.getCubeInfo())) return undefined;
+      // Validation yielded to other callers, so check the store once more.
+      const validatedStored: Identity = this.getIdentity(keyInput);
+      if (validatedStored !== undefined) return validatedStored;
       // construct, store and return Identity object
       try {
         const id: Identity = new Identity(this.cubeRetriever, muc, options);

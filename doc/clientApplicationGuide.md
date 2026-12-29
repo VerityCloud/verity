@@ -307,6 +307,12 @@ the signal or settling the shutdown promise ends this caller's wait with
 metadata enabled, check `main` for the result. A successful read stops retrying.
 Use a subscription for future updates.
 
+When network messages are full, the scheduler gives priority according to
+attempt history and time spent waiting. Persistent failures eventually acquire
+a slowly growing delay between attempts. The thresholds, delays and growth
+period are configurable through the request scheduler; their defaults are in
+`Settings` and durations are expressed in seconds.
+
 This option replaces the overall `timeout` and applies to missing continuation
 Cubes and requested relationships. With `localOnly` or a bare `CubeStore`,
 it waits for local additions without sending network requests. Omit
@@ -317,12 +323,6 @@ If the caller has no shutdown hook, use `retryUntil: untilCollected(this)`
 from `verity/core/cube/cubeRetrievalUtil`. This is best effort. JavaScript
 does not guarantee when finalizers run, and a pending callback that captures
 the owner can keep it alive. Prefer explicit shutdown whenever possible.
-
-When a caller needs a bounded first lookup and a persistent fallback, use
-`RetryingCubeInfoRetrieval` from `verity/core/cube/cubeRetrievalUtil`. Its
-`initial` promise reports the first lookup; `untilAvailable()` returns that
-CubeInfo if it arrived or keeps retrying after a miss. Call `cancel()` to stop
-that handle's retry, while `retryUntil` can also tie it to the caller's lifetime.
 
 ### Linked records
 
@@ -402,14 +402,10 @@ another. Pass it in all `IdentityOptions` where an API constructs identities.
 After direct Identity mutations, await `identity.store()`. Cockpit already does
 this when indexing a published post. Do not alter password-hardness or key
 derivation contexts after deployment: doing so changes derived identities.
-`initiallyParsed` resolves after the bounded first pass has loaded the Identity
-and processed the references it could retrieve. Missing posts and subscription
-index Cubes continue to load in the background. `fullyParsed` resolves only
-after every advertised post, recursive post reference, and subscription index
-Cube has been retrieved and parsed; it can remain pending indefinitely while
-any required Cube is unavailable. `Identity.Construct()` keeps its full-parse
-contract, so use an `Identity` instance's `initiallyParsed` promise when startup
-should not wait for missing Cubes.
+`Identity.Construct()` returns after parsing the root Cube. References are
+retrieved in the background. `fullyParsed` is intended for tests that need to
+wait until all required Cubes have been retrieved and parsed; it may never
+resolve when data is unavailable.
 
 ### Posts and subscriptions
 
