@@ -11,7 +11,7 @@ import { KeyRequestMessage, KeyRequestMode, SubscriptionConfirmationMessage, Sub
 import { ShortenableTimeout } from '../../helpers/shortenableTimeout';
 import { CubeFieldType, type NotificationKey, type CubeKey } from '../../cube/coreCube.definitions';
 import type { CubeRetrievalOptions } from '../../cube/cubeRetrieval.definitions';
-import { retrySignal } from '../../cube/retrievalLifetime';
+import { retrySignal } from '../../cube/cubeRetrievalUtil';
 import { cubeContest, getCurrentEpoch, shouldRetainCube } from '../../cube/cubeUtil';
 import { asCubeKey, keyVariants } from '../../cube/keyUtil';
 
