@@ -9,7 +9,7 @@ import type { CubeRetrievalInterface } from "../../core/cube/cubeRetrieval.defin
 import type { Cube } from "../cube/cube";
 
 import { Settings } from "../../core/settings";
-import { retrySignal } from "../../core/cube/cubeRetrievalUtil";
+import { combineAbortSignals, retrySignal } from "../../core/cube/cubeRetrievalUtil";
 import { keyVariants } from "../../core/cube/keyUtil";
 import { logger } from "../../core/logger";
 import { CancellableGenerator } from "../../core/helpers/asyncGenerators";
@@ -75,7 +75,7 @@ export class VeritumRetriever
 
     // Combine the caller's lifetime with this retriever's lifetime so closing
     // the retriever releases its share without cancelling other retrievers.
-    return { ...options, retryUntil: AbortSignal.any([
+    return { ...options, retryUntil: combineAbortSignals([
       this.abortOnShutdown.signal, retrySignal(options.retryUntil),
     ]) };
   }
@@ -373,7 +373,7 @@ export class VeritumRetriever
     // Closing the iterator shall abort pending requests.
     const closed: AbortController = new AbortController();
     const abortNetworkRequests: AbortSignal = options.retryUntil
-      ? AbortSignal.any([closed.signal, retrySignal(options.retryUntil), this.abortOnShutdown.signal])
+      ? combineAbortSignals([closed.signal, retrySignal(options.retryUntil), this.abortOnShutdown.signal])
       : undefined;
 
     // Helper function to wrap a promise so that it resolves to a tuple of
@@ -625,7 +625,7 @@ export class VeritumRetriever
     const signals: AbortSignal[] = [this.abortOnShutdown.signal, closed.signal];
     if (options.retryUntil) signals.push(retrySignal(options.retryUntil));
     else if (timeout > 0) signals.push(AbortSignal.timeout(timeout));
-    const signal: AbortSignal = AbortSignal.any(signals);
+    const signal: AbortSignal = combineAbortSignals(signals);
 
     // Follow continuation links in their stored order while starting sibling
     // reads as soon as their parent arrives. Track keys before starting reads
