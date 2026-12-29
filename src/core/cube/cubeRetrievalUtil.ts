@@ -7,6 +7,31 @@ import type { CubeInfo } from "./cubeInfo";
 export type RetryingCubeInfoRetrievalOptions<OptionsType extends CubeRetrievalOptions> =
   Omit<OptionsType, "retryUntil"> & { retryUntil?: RetrievalLifetime };
 
+/** Combine cancellation signals without relying on AbortSignal.any in the DOM typings. */
+export function combineAbortSignals(signals: readonly AbortSignal[]): AbortSignal {
+  const controller: AbortController = new AbortController();
+  const activeSignals: AbortSignal[] = [...new Set(signals)];
+
+  // An already-ended lifetime must abort the combined signal immediately.
+  const alreadyAborted: AbortSignal = activeSignals.find(signal => signal.aborted);
+  if (alreadyAborted) {
+    controller.abort(alreadyAborted.reason);
+    return controller.signal;
+  }
+
+  // Once any lifetime ends, remove the other listeners so completed work does
+  // not keep unrelated owners or request handles reachable.
+  const cleanUp = (): void => {
+    for (const signal of activeSignals) signal.removeEventListener("abort", abort);
+  };
+  const abort = (event: Event): void => {
+    cleanUp();
+    controller.abort((event.target as AbortSignal).reason);
+  };
+  for (const signal of activeSignals) signal.addEventListener("abort", abort, { once: true });
+  return controller.signal;
+}
+
 /**
  * One finite CubeInfo read with an optional persistent follow-up.
  *
@@ -32,7 +57,7 @@ export class RetryingCubeInfoRetrieval<OptionsType extends CubeRetrievalOptions 
     // Let either the owner lifetime or this handle's cancel() stop the retry.
     const ownerSignal: AbortSignal = retrySignal(options.retryUntil);
     this.retrySignal = ownerSignal
-      ? AbortSignal.any([this.retryController.signal, ownerSignal])
+      ? combineAbortSignals([this.retryController.signal, ownerSignal])
       : this.retryController.signal;
 
     // Start one normal lookup immediately; this keeps the initial phase bounded.
