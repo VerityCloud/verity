@@ -132,16 +132,63 @@ describe('retrieval lifetime', () => {
     author.addPost(key);
     await author.store();
     await author.shutdown();
-    const reader: Identity = await Identity.Construct(cockpit, author.muc,
+    const reader: Identity = new Identity(cockpit, author.muc,
       { ...testCciOptions, subscribeRemoteChanges: false });
+    await reader.initiallyParsed;
     expect(reader.hasPost(key)).toBe(true);
     await vi.waitFor((): void => { expect(scheduler.cubeAlreadyRequested(key)).toBe(true); });
+    let fullParseFinished: boolean = false;
+    void reader.fullyParsed.then((): void => { fullParseFinished = true; });
+    await Promise.resolve();
+    expect(fullParseFinished).toBe(false);
     await reader.shutdown();
+    await Promise.resolve();
+    expect(fullParseFinished).toBe(false);
     expect(scheduler.cubeAlreadyRequested(key)).toBe(false);
     await node.cubeStore.addCube(post);
     expect(reader.hasPost(missing)).toBe(false);
     expect(scheduler.cubeAlreadyRequested(missing)).toBe(false);
   });
+
+  /**
+   * An Identity root points to a missing subscription-index Cube. The initial
+   * pass must finish without waiting forever, while fullyParsed remains pending
+   * until the index arrives and its recommendations have been read.
+   *
+   * If full parsing forgets this extension reference after one miss, callers
+   * can mistake an incomplete recommendation list for a fully restored Identity.
+   */
+  it('keeps fullyParsed pending until a missing subscription index arrives', async () => {
+    const followed: Identity = await Identity.Create(node.veritumRetriever, 'followed', 'test',
+      { ...testCciOptions, subscribeRemoteChanges: false });
+    const index: Cube = Cube.Create({ ...testCciOptions, family: cciFamily,
+      fields: [VerityField.RelatesTo(RelationshipType.SUBSCRIPTION_RECOMMENDATION, followed.key)] });
+    const indexKey: CubeKey = await index.getKey();
+    const author: Identity = await Identity.Create(node.veritumRetriever, 'author', 'test',
+      { ...testCciOptions, subscribeRemoteChanges: false });
+    const root: Cube = await author.store();
+    root.insertFieldBeforeBackPositionals(VerityField.RelatesTo(
+      RelationshipType.SUBSCRIPTION_RECOMMENDATION_INDEX, indexKey));
+    expect(root.getRelationships(RelationshipType.SUBSCRIPTION_RECOMMENDATION_INDEX)).toHaveLength(1);
+
+    const reader: Identity = new Identity(cockpit, root,
+      { ...testCciOptions, subscribeRemoteChanges: false });
+    await reader.initiallyParsed;
+    expect(reader.getPublicSubscriptionCount()).toBe(0);
+    let fullParseFinished: boolean = false;
+    void reader.fullyParsed.then((): void => { fullParseFinished = true; });
+    await Promise.resolve();
+    expect(fullParseFinished).toBe(false);
+
+    await node.cubeStore.addCube(index);
+    await reader.fullyParsed;
+
+    expect(reader.getPublicSubscriptionCount()).toBe(1);
+    expect(reader.hasPublicSubscription(followed.keyString)).toBe(true);
+    expect(fullParseFinished).toBe(true);
+    await Promise.all([reader.shutdown(), followed.shutdown(), author.shutdown()]);
+  });
+
   /**
    * A reader backed directly by a local store asks for a missing root and
    * then an incomplete chain. Both snapshots must finish promptly without
@@ -206,12 +253,18 @@ describe('retrieval lifetime', () => {
     author.addPost(missing);
     await author.store();
     await author.shutdown();
-    const reader: Identity = await Identity.Construct(cockpit, author.muc,
+    const reader: Identity = new Identity(cockpit, author.muc,
       { ...testCciOptions, subscribeRemoteChanges: false });
-    await reader.fullyParsed;
+    await reader.initiallyParsed;
     await vi.waitFor((): void => { expect(scheduler.cubeAlreadyRequested(missing)).toBe(true); });
+    let fullParseFinished: boolean = false;
+    void reader.fullyParsed.then((): void => { fullParseFinished = true; });
+    await Promise.resolve();
+    expect(fullParseFinished).toBe(false);
     reader.removePost(missing);
     await vi.waitFor((): void => { expect(scheduler.cubeAlreadyRequested(missing)).toBe(false); });
+    await reader.fullyParsed;
+    expect(fullParseFinished).toBe(true);
     expect(reader.shuttingDown).toBe(false);
     await reader.shutdown();
   });

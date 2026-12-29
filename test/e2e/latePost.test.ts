@@ -54,16 +54,16 @@ it('recovers the rest of the post list after a missing post becomes available', 
     document.querySelector<HTMLInputElement>('.verityLoginUsernameInput').value = 'late-reader';
     document.querySelector<HTMLInputElement>('.verityLoginPasswordInput').value = 'test password';
     document.querySelector<HTMLButtonElement>('.verityLoginPasswordSubmitButton').click();
-    await vi.waitFor((): void => { expect(ui.identity?.key).toEqual(author.key); }, { timeout: 3000 });
-    await ui.identity.fullyParsed;
-    expect(ui.identity.hasPost(key)).toBe(true);
-    expect(ui.identity.hasPost(olderKey)).toBe(false);
 
-    // Wait for a failed background attempt before letting the peer answer.
+    // Login's full-parse promise stays pending while its advertised post is
+    // unavailable, even though its retry attempts continue in the background.
     await vi.waitFor((): void => {
       expect(ui.node.networkManager.scheduler.cubeRequestDetails(key)?.lastTry?.timedOut).toBe(true);
     }, { timeout: 3000 });
     await remote.cubeStore.addCube(missing);
+    await vi.waitFor((): void => { expect(ui.identity?.key).toEqual(author.key); }, { timeout: 3000 });
+    await ui.identity.initiallyParsed;
+    await ui.identity.fullyParsed;
     await vi.waitFor((): void => { expect(ui.identity.hasPost(olderKey)).toBe(true); }, { timeout: 3000 });
     expect(ui.identity.getPostCount()).toBe(2);
     expect(ui.node.networkManager.scheduler.cubeAlreadyRequested(key, false)).toBe(false);
