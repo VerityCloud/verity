@@ -652,12 +652,17 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     options.format ??= this.veritumRetriever? RetrievalFormat.Veritum: RetrievalFormat.Cube;
     options.subscriptionDepth ??= 0;
 
-    // Prepare output partials: A list of post generators
+    // Prepare output partials:
+    // - a list of post generators
     const generators: AsyncGenerator<CoreCube|Veritum|PostInfo<CoreCube|Veritum>>[] = [];
-    // and a counter to keep track of how many of those represent Generators
-    // yielding already-existing posts,
-    // rather than subscribe-mode generators anticipating future posts.
+    // - and a counter to keep track of how many of those represent Generators
+    //   yielding already-existing posts,
+    //   rather than subscribe-mode generators anticipating future posts.
     let existingPostGens = 0;
+
+    // In case of subscription mode, define a cancellation func
+    // which will be called when our client cancels us;
+    // in this case we need to stop our internal endless operations.
     let cancelSubscriptionMode: (() => void) | undefined;
 
     // check if we even have the means to fulfil this request
@@ -718,7 +723,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       }
 
-      // In subscription mode, keep going and yield new data as it arrives
+      // In subscription mode, our generator keeps going endlessly
+      // and yields new data as it arrives.
       if (options.subscribe) {
         // Spawn an appropriate event emitter
         const emitter = this.getRecursiveEmitter({
