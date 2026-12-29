@@ -254,6 +254,7 @@ let cubeStore: CubeStore;
       const restoredMuc: Cube = await cubeStore.getCube(idkey);
       expect(restoredMuc).toBeInstanceOf(Cube);
       const restored: Identity = await Identity.Construct(cubeStore, restoredMuc)
+      await restored.fullyParsed;
       expect(restored.getPostCount()).toEqual(TESTPOSTCOUNT);
       for (const expectedKey of testPostKeys) {
         expect(restored.hasPost(expectedKey)).toBeTruthy();
@@ -325,6 +326,7 @@ let cubeStore: CubeStore;
       // now try an Identity restore from this MUC
       const restored: Identity =
         await Identity.Construct(cubeStore, idMuc, idTestOptions);
+      await restored.fullyParsed;
       // restored Identity should correctly list two posts, A and B
       expect(restored.getPostCount()).toEqual(2);
       expect(restored.hasPost(keyA)).toBeTruthy();
@@ -408,6 +410,7 @@ let cubeStore: CubeStore;
       // let's put it all together:
       // all subscription recommendations correctly restored?
       const restored: Identity = await Identity.Construct(cubeStore, masterCube);
+      await restored.fullyParsed;
       expect(restored.getPublicSubscriptionCount()).toEqual(TESTSUBCOUNT);
       for (let i = 0; i < TESTSUBCOUNT; i++) {
         expect(restored.hasPublicSubscription(subs[i].keyString)).toBeTruthy();
