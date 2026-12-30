@@ -82,10 +82,70 @@ describe('IdentityStore', () => {
       expect(retrieved.name).toEqual("Probator conversionis");
     });
 
-    it('returns undefined if Identity is neither in store nor retrievable', async () => {
+    /**
+     * The root is missing and the caller explicitly gives this read a short
+     * deadline. The store should return undefined when that deadline expires,
+     * even though its default lifetime would keep retrying while the store is open.
+     * Ignoring the timeout would leave a deliberately bounded lookup pending.
+     */
+    it('returns undefined after an explicitly supplied retrieval timeout', async () => {
       expect(await identityStore.retrieveIdentity(
-        Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 404) as CubeKey
+        Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 404) as CubeKey,
+        { timeout: 10 },
       )).toBeUndefined();
+    });
+
+    /**
+     * A caller asks for an Identity whose root Cube is absent, then the same
+     * CubeStore receives that root while the IdentityStore remains open. The
+     * original request should complete with the newly reconstructed Identity;
+     * returning on the first miss would force the application to retry manually.
+     */
+    it('keeps waiting for a missing root until it is stored', async (): Promise<void> => {
+      const sourceIdentity: Identity = new Identity(cubeStore, Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 91), idTestOptions);
+      expect(await cubeStore.hasCube(sourceIdentity.key)).toBe(false);
+
+      const retrieval: Promise<Identity> = identityStore.retrieveIdentity(sourceIdentity.key);
+      await sourceIdentity.store();
+
+      const retrieved: Identity = await retrieval;
+      expect(retrieved).toBeDefined();
+      expect(retrieved.keyString).toBe(sourceIdentity.keyString);
+      expect(identityStore.getIdentity(sourceIdentity.key)).toBe(retrieved);
+      await sourceIdentity.shutdown();
+    });
+
+    /**
+     * A missing root remains unavailable until the owning IdentityStore shuts
+     * down. Shutdown must end the persistent retrieval and resolve the caller
+     * with undefined rather than keeping work alive after the store is closed.
+     */
+    it('cancels a missing root lookup when the IdentityStore shuts down', async (): Promise<void> => {
+      const missingKey: CubeKey = Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 92) as CubeKey;
+      const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missingKey);
+
+      await identityStore.shutdown();
+
+      await expect(retrieval).resolves.toBeUndefined();
+    });
+
+    /**
+     * The caller supplies its own cancellation signal for a missing root.
+     * Aborting it should stop this wait while leaving the IdentityStore open,
+     * so one cancelled screen does not keep retrying or close shared storage.
+     */
+    it('honours a caller cancellation signal while the store remains open', async (): Promise<void> => {
+      const missingKey: CubeKey = Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 93) as CubeKey;
+      const caller: AbortController = new AbortController();
+      const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missingKey, {
+        ...idTestOptions,
+        retryUntil: caller.signal,
+      });
+
+      caller.abort();
+
+      await expect(retrieval).resolves.toBeUndefined();
+      expect(identityStore.shuttingDown).toBe(false);
     });
 
     it('still returns the Identity in store even if it was only stored while our call was already in progress', async () => {
