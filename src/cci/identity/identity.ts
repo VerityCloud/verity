@@ -866,11 +866,19 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** @yields Identity objects for all of this user's public subscriptions */
   async *getPublicSubscriptionIdentities(): AsyncGenerator<Identity> {
-    for (const sub of this.getPublicSubscriptionStrings()) {
-      const retrieved: Identity = await this.identityStore.retrieveIdentity(sub, {
-        retryUntil: this.shutdownPromise,
-      });
-      if (retrieved !== undefined) yield retrieved;
+    // Request all subscriptions together so an unavailable Identity cannot
+    // hold up other subscriptions that are already available.
+    const controller: AbortController = new AbortController();
+    const lifetime: AbortSignal = combineAbortSignals([controller.signal, retrySignal(this.shutdownPromise)]);
+    const retrievals: Promise<Identity>[] = Array.from(this.getPublicSubscriptionStrings(),
+      (sub: string): Promise<Identity> => this.identityStore.retrieveIdentity(sub, { retryUntil: lifetime }));
+
+    // Yield each Identity as it arrives and release outstanding lookups when
+    // the consumer stops reading.
+    try {
+      yield* resolveAndYield(retrievals);
+    } finally {
+      controller.abort();
     }
   }
   // Alias to satisfy the RecursiveEmitterConstituent interface
