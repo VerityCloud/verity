@@ -4,8 +4,10 @@ import type { Shuttable } from "../../core/helpers/coreInterfaces";
 import type { Cube } from "../cube/cube";
 
 import type { IdentityOptions } from "./identity.definitions";
+import type { CubeRequestOptions } from "../../core/networking/cubeRetrieval/requestScheduler";
 
 import { CancellableTask } from "../../core/helpers/promises";
+import { combineAbortSignals, retrySignal } from "../../core/cube/cubeRetrievalUtil";
 import { keyVariants } from "../../core/cube/keyUtil";
 import { logger } from "../../core/logger";
 
@@ -17,6 +19,8 @@ import { verifyAuthorship } from "./identityUtil";
 
 export class IdentityStore implements Shuttable {
   private identityMap: Map<string, Identity> = new Map();
+  /** Retrievals waiting for another caller to add the same Identity. */
+  private readonly pendingIdentityWaiters: Map<string, Set<(id: Identity | undefined) => void>> = new Map();
   private cubeRetriever: CubeRetrievalInterface<any>;
 
   constructor(cubeRetriever: CubeRetrievalInterface<any>) {
@@ -32,6 +36,9 @@ export class IdentityStore implements Shuttable {
   addIdentity(id: Identity): boolean {
     if (!this.identityMap.has(id.keyString)) {
       this.identityMap.set(id.keyString, id);
+      // Wake concurrent retrievals even when the root Cube is still absent.
+      const waiters: Set<(identity: Identity | undefined) => void> = this.pendingIdentityWaiters.get(id.keyString);
+      if (waiters) for (const resolve of waiters) resolve(id);
       return true;
     } else {
       logger.debug(`IdentityStore: Cannot add ID ${id.keyString} as I already have it (identical: ${this.identityMap.get(id.keyString) === id})`);
@@ -48,6 +55,34 @@ export class IdentityStore implements Shuttable {
     else return undefined;
   }
 
+  /** Resolve when the Identity is added, or when the caller's lifetime ends. */
+  private waitForIdentity(keyString: string, signal: AbortSignal): Promise<Identity> {
+    return new Promise<Identity>((resolve): void => {
+      let waiters: Set<(identity: Identity | undefined) => void> = this.pendingIdentityWaiters.get(keyString);
+      if (!waiters) this.pendingIdentityWaiters.set(keyString, waiters = new Set());
+
+      // Remove this waiter on either store insertion or cancellation so an
+      // unavailable root cannot leave stale callbacks attached to the store.
+      const finish = (identity?: Identity): void => {
+        if (!waiters.delete(finish)) return;
+        signal.removeEventListener("abort", cancel);
+        if (!waiters.size && this.pendingIdentityWaiters.get(keyString) === waiters) {
+          this.pendingIdentityWaiters.delete(keyString);
+        }
+        resolve(identity);
+      };
+      const cancel = (): void => finish(undefined);
+      waiters.add(finish);
+
+      // Check after registration so a concurrent add cannot slip between the
+      // initial lookup and this waiter's subscription.
+      if (signal.aborted) finish(undefined);
+      else signal.addEventListener("abort", cancel, { once: true });
+      const stored: Identity = this.identityMap.get(keyString);
+      if (stored) finish(stored);
+    });
+  }
+
   /**
    * Retrieves an Identity from the network, if we don't have a local copy yet.
    * Note that the returned Identity is not necessarily fully ready yet;
@@ -56,7 +91,7 @@ export class IdentityStore implements Shuttable {
    */
   async retrieveIdentity(
       keyInput: CubeKey|string,
-      options: IdentityOptions = {},
+      options: IdentityOptions & CubeRequestOptions = {},
   ): Promise<Identity> {
     // Input sanitation: Ensure the options object refers to this IdentityStore
     options.identityStore = this;
@@ -68,11 +103,44 @@ export class IdentityStore implements Shuttable {
     const key = keyVariants(keyInput);
     if (this.cubeRetriever) {
       // Fetch Identity's root Cube from the network
+      // Keep a missing root requested for this store's lifetime by default.
+      // A caller lifetime can shorten that wait, and an explicit timeout stays
+      // effective when no retryUntil was supplied.
+      const retrievalSignals: AbortSignal[] = [];
+      const storeLifetime: AbortSignal | undefined = retrySignal(this.shutdownPromise);
+      if (storeLifetime) retrievalSignals.push(storeLifetime);
+      const callerLifetime: AbortSignal | undefined = retrySignal(options.retryUntil);
+      if (callerLifetime) retrievalSignals.push(callerLifetime);
+      else if (options.timeout !== undefined && options.timeout > 0) {
+        retrievalSignals.push(AbortSignal.timeout(options.timeout));
+      }
+
+      // Detach the composed signals as soon as the root lookup settles.
+      const retrievalFinished: AbortController = new AbortController();
+      retrievalSignals.push(retrievalFinished.signal);
+      const retryUntil: AbortSignal = combineAbortSignals(retrievalSignals);
+      // Let either the root Cube or an Identity added by another caller
+      // satisfy this lookup, and release the losing request afterward.
+      let retrievalResult: { source: "cube"; muc: Cube } | { source: "identity"; identity: Identity };
+      try {
+        retrievalResult = await Promise.race([
+          this.cubeRetriever.getCube(key.binaryKey as CubeKey, { ...options, retryUntil })
+            .then((muc: Cube) => ({ source: "cube" as const, muc })),
+          this.waitForIdentity(key.keyString, retryUntil)
+            .then((identity: Identity) => ({ source: "identity" as const, identity })),
+        ]);
+      } finally {
+        retrievalFinished.abort();
+      }
+
+      if (retrievalResult.source === "identity") return retrievalResult.identity;
+      const muc: Cube = retrievalResult.muc;
+
+      // Another caller may have stored the same Identity while we waited.
       // Note: This interrupts the current call, making it possible for a concurrent
       //   call to retrieve and store the same Identity we're trying to fetch;
       //   thus we'll re-check if the Identity in question has already been
       //   created in the meantime.
-      const muc: Cube = await this.cubeRetriever.getCube(key.binaryKey as CubeKey);
       const stored: Identity = this.getIdentity(keyInput);
       if (stored !== undefined) return stored;
 
@@ -81,7 +149,7 @@ export class IdentityStore implements Shuttable {
         logger.trace(`IdentityStore.retrieveIdentity(): Cannot retrieve non-stored Identity ${key.keyString} because I could not retrieve its root Cube.`);
         return undefined;
       }
-      if (!validateIdentityRoot(await muc.getCubeInfo())) return undefined;
+      if (!validateIdentityRoot(await muc.getCubeInfo()) || this.shuttingDown) return undefined;
 
       // Validation yielded to other callers, so check the store once more.
       const validatedStored: Identity = this.getIdentity(keyInput);
@@ -142,7 +210,11 @@ export class IdentityStore implements Shuttable {
     const authorKey: CubeKey = authorHint.remoteKey;
 
     // Let's retrieve the author
-    const authorPromise: Promise<Identity> = this.retrieveIdentity(authorKey);
+    // Let cancellation of this author task stop the underlying root lookup.
+    const authorLifetime: AbortController = new AbortController();
+    const authorPromise: Promise<Identity> = this.retrieveIdentity(authorKey, {
+      retryUntil: authorLifetime.signal,
+    });
 
     // Once the author is retrieved, verify authorship
     const task: CancellableTask<Identity> = new CancellableTask(
@@ -172,6 +244,14 @@ export class IdentityStore implements Shuttable {
         });
       })
     );
+
+    // Cancel both the caller-facing task and any persistent author retrieval
+    // that has not finished yet.
+    const cancelTask: () => void = task.cancel.bind(task);
+    task.cancel = (): void => {
+      authorLifetime.abort();
+      cancelTask();
+    };
 
     return task;
   }
