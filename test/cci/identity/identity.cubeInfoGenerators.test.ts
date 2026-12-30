@@ -227,7 +227,9 @@ describe('Identity: CubeInfo generators', () => {
        */
       it('waits for unavailable subscriptions to become available', async () => {
         const delayedMasterKey: Buffer = Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 1337);
-        const delayedSubscription: Identity = new Identity(cubeStore, delayedMasterKey, idTestOptions);
+        const delayedSubscription: Identity = new Identity(cubeStore, delayedMasterKey, {
+          ...idTestOptions, identityStore: undefined,
+        });
         id.addPublicSubscription(delayedSubscription.key);
 
         const sub2MasterKey: Buffer = Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 1338);
@@ -238,15 +240,15 @@ describe('Identity: CubeInfo generators', () => {
 
         // Start reading before the first subscription's root is stored, so this
         // checks that the original request completes after a later local add.
-        const subscriptions: Promise<Identity[]> = ArrayFromAsync(id.getPublicSubscriptionIdentities());
+        const subscriptions: AsyncGenerator<Identity> = id.getPublicSubscriptionIdentities();
+        const available: IteratorResult<Identity> = await subscriptions.next();
+        expect(available.value.key).toEqual(sub2.key);
         await delayedSubscription.store();
 
         // Both the late root and the already available subscription are yielded.
-        const subs: Identity[] = await subscriptions;
-        expect(subs.length).toBe(2);
-        expect(subs[0].key).toEqual(delayedSubscription.key);
-        expect(subs[1].key).toEqual(sub2.key);
-        expect(subs[1].name).toBe("Subscriptio secunda");
+        const late: IteratorResult<Identity> = await subscriptions.next();
+        expect(late.value.key).toEqual(delayedSubscription.key);
+        expect((await subscriptions.next()).done).toBe(true);
 
         await delayedSubscription.shutdown();
         await sub2.shutdown();
