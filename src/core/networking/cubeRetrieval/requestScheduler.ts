@@ -60,7 +60,10 @@ export interface RequestSchedulerOptions {
   retryPriorityPenalty?: number;
 }
 
-/** Calculate the forced delay from unsuccessful attempt count and age in seconds. */
+/**
+ * Leave the first configured attempts immediately eligible. After that, grow
+ * a forced delay from the request's age in seconds up to the configured cap.
+ */
 export function cubeRetryDelay(attempts: number, age: number, options: RequestSchedulerOptions): number {
   if (attempts < options.retryFreeAttempts) return 0;
   const fraction: number = Math.min(1, Math.max(0, age) / options.retryGrowthPeriod);
@@ -878,7 +881,10 @@ export class RequestScheduler implements Shuttable {
     this.performCubeRequest(peerSelected);
   }
 
-  /** Batch eligible requests by their age and attempt history. */
+  /**
+   * Fill the next message with due requests, favoring work that has waited
+   * longer since its last attempt while aging every request toward service.
+   */
   private performCubeRequest(peerSelected?: NetworkPeerIf): void {
     if (this._shutdown) return;
     const notificationsPending: boolean =

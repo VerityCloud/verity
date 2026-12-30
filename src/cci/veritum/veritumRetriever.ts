@@ -62,13 +62,10 @@ export class VeritumRetriever
   <GetCubeOptionsT extends CubeRequestOptions = CubeRequestOptions>
   implements VeritumRetrievalInterface<GetCubeOptionsT>, Shuttable
 {
-  /**
-   * Provide an AbortController screaming abort when we shut down
-   * (this is for retrieval retry cancellation)
-   **/
+  /** Cancel all persistent reads owned by this retriever during shutdown. */
   private readonly abortOnShutdown: AbortController = new AbortController();
 
-  /** Merge defaults into passed options objects */
+  /** Add this retriever's shutdown lifetime to caller-managed persistent reads. */
   private amendDefaultOptions<T extends CubeRequestOptions>(options: T): T {
     // all this currently applies to is managing scoped retries
     if (!options?.retryUntil) return options;
@@ -116,11 +113,12 @@ export class VeritumRetriever
       key: CubeKey | string,
       options: Partial<GetCubeOptionsT & GetVeritumOptions & ResolveRelsRecursiveOptions> = {}
   ): Promise<cubeClass|ResolveRelsResult|ResolveRelsRecursiveResult|MetadataEnhancedRetrieval<CoreCube>> {
-    // set default options
+    // Apply retrieval-lifetime defaults before choosing the local or network
+    // source, then add relationship metadata only when requested.
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
 
-    // Scope persistent work to this retriever, then choose local or network
-    // retrieval according to the caller's requested source.
+    // Read from the requested source with this retriever's shutdown lifetime
+    // applied to any persistent request.
     options = this.amendDefaultOptions(options);
     const cubePromise: Promise<cubeClass> =
       options.localOnly
@@ -161,6 +159,8 @@ export class VeritumRetriever
    * scheduler. Partial mode skips missing links but retains the chunks already found.
    */
   private async localChunks(key: CubeKey | string, options: GetVeritumOptions): Promise<Cube[]> {
+    // Walk the stored continuation chain in order. A strict read fails as a
+    // whole when any link is absent; partial mode keeps the available chunks.
     const pending: (CubeKey | string)[] = [key];
     const seen: Set<string> = new Set();
     const chunks: Cube[] = [];
@@ -207,7 +207,8 @@ export class VeritumRetriever
       key: CubeKey|string,
       options: Partial<GetCubeOptionsT&GetVeritumOptions> = {},
   ): Promise<Veritum|ResolveRelsResult|ResolveRelsRecursiveResult|MetadataEnhancedRetrieval<Veritum>> {
-    // set default options
+    // Retrieve the continuation chain before reconstructing the Veritum; a
+    // failed chain must not be decompiled as a complete record.
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
 
     // Request this Veritum's chunk Cubes
@@ -228,10 +229,8 @@ export class VeritumRetriever
       if (!step.value) chunks = [];
     }
 
-    // If auto-decryption was requested, prepare the necessary params
-    // for decryption.
-    // We only attempt decryption after successful retrieval of all
-    // chunks as there is no value in decrypting incomplete Verita.
+    // Prepare the decryption key only after the full chain is available, so
+    // malformed or incomplete data never appears to be a completed Veritum.
     let recipientPrivateKey: Buffer = undefined;
     if (options?.recipient) {
       if (options.recipient instanceof Identity) {
@@ -243,7 +242,8 @@ export class VeritumRetriever
       }
     }
 
-    // Decompile the Veritum
+    // Reconstruct the logical record and apply any requested metadata
+    // resolution to the completed value.
     const fromChunksOptions: VeritumFromChunksOptions = options?
       {
         ...options,
@@ -344,7 +344,8 @@ export class VeritumRetriever
     keyInput: NotificationKey | string,
     options: GetNotificationsOptions = {},
   ): AsyncGenerator<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>> {
-    // set default options
+    // Resolve the requested output format before selecting the Cube-only or
+    // full-Veritum notification path.
     options.format ??= RetrievalFormat.Veritum;
 
     // If the user just wants notification Cubes rather than notification
@@ -355,34 +356,26 @@ export class VeritumRetriever
       return;
     }
 
-    // To retrieve notification Verita, we first must retrieve the notifying
-    // root chunk Cubes. This is done using CubeRetriever's getNotifications()
-    // method, which is also an AsyncGenerator.
-    // As soon as CubeRetriever yields a root chunk for us, we immediately
-    // want to retrieve the full notification Veritum, and immediately yield
-    // it once it arrives.
-
-    // We'll use a set to store pending retrievals of remaining chunks,
-    // which are the retrievals initiated after we received the corresponding
-    // root chunks.
+    // Convert each notifying root Cube into a full Veritum as soon as its
+    // continuation chain arrives, while retaining independent pending reads.
     const pending = new Set<Promise<Veritum>>();
     const concurrencyLimit = 10; // TODO parametrise
 
-    // Let this iterator (i.e. this getNotifications() call) own any
-    // network requests it started.
-    // Closing the iterator shall abort pending requests.
+    // Make this iterator own every persistent continuation request it starts.
+    // Closing the iterator releases those requests without affecting other
+    // callers sharing the same Cube retrieval.
     const closed: AbortController = new AbortController();
     const abortNetworkRequests: AbortSignal = options.retryUntil
       ? combineAbortSignals([closed.signal, retrySignal(options.retryUntil), this.abortOnShutdown.signal])
       : undefined;
 
-    // Helper function to wrap a promise so that it resolves to a tuple of
-    // [result, originalPromise]. We use this to remove the promise from the
-    // pending set once it has been handled (i.e. the Veritum has been yielded).
+    // Keep each promise's identity with its result so yielding one completed
+    // Veritum removes only that read from the pending set.
     const wrapPromise = (p: Promise<Veritum>): Promise<[Veritum, Promise<Veritum>]> =>
       p.then((value) => [value, p] as [Veritum, Promise<Veritum>]);
 
-    // Helper function to yield one notification Veritum as soon as we have it in full.
+    // Yield whichever notification finishes first so one missing chain cannot
+    // hold later completed notifications behind it.
     async function yieldOne(retriever: VeritumRetriever): Promise<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>> {
       // Wait for the fastest promise in the pending set.
       // Wrap each pending promise so that it resolves with a tuple [value, originalPromise].
@@ -393,7 +386,8 @@ export class VeritumRetriever
       return retriever.enhanceMetadata(value, options);
     }
 
-    // Launch Veritum retrievals as we get notifying root chunks.
+    // Start one full retrieval per root. Finite reads apply backpressure at
+    // the concurrency limit; persistent reads keep scanning for later roots.
     try {
       for await (const rootChunk of this.cubeRetriever.getNotifications(keyInput)) {
         // Start retrieving the remaining chunks immediately.
@@ -412,14 +406,13 @@ export class VeritumRetriever
         }
       }
 
-      // Yield any remaining notifications as soon as they complete.
+      // Drain finite reads after root discovery ends; cancellation below also
+      // handles a consumer that stops before this set is empty.
       while (pending.size > 0) {
         yield await yieldOne(this);
       }
     } finally {
-      // Before closing the iterator for any reason (i.e. before leaving this function),
-      // cancel any remaining network requests.
-      // Note: Only persistent reads (i.e. using options.retryUntil) use this signal
+      // Release all reads owned by this iterator on exhaustion or early return.
       closed.abort();
     }
   }
@@ -614,12 +607,12 @@ export class VeritumRetriever
     key: CubeKey | string,
     options: CubeRequestOptions|GetCubeOptionsT = {},  // undefined = will use RequestScheduler's default
   ): AsyncGenerator<Cube, boolean, void> {
-    // Give the whole chain one deadline for ordinary reads.
+    // Give ordinary reads one deadline for the whole chain. Persistent reads
+    // instead follow the caller's lifetime and this retriever's shutdown.
     // HACKHACK: break through our interfacing to adopt RequestScheduler's
     // timeout if there is one.
     const scheduler: RequestScheduler = this.cubeRetriever['requestScheduler'];
     const timeout: number = options.timeout ?? scheduler?.options.requestTimeout ?? Settings.CUBE_REQUEST_TIMEOUT;
-    // Persistent reads replace that deadline with the caller's lifetime and retriever shutdown.
     const deadline: number = options.retryUntil || !timeout ? Infinity : Date.now() + timeout;
     const closed: AbortController = new AbortController();
     const signals: AbortSignal[] = [this.abortOnShutdown.signal, closed.signal];
@@ -627,17 +620,16 @@ export class VeritumRetriever
     else if (timeout > 0) signals.push(AbortSignal.timeout(timeout));
     const signal: AbortSignal = combineAbortSignals(signals);
 
-    // Follow continuation links in their stored order while starting sibling
-    // reads as soon as their parent arrives. Track keys before starting reads
-    // so cycles and duplicate links cannot create repeated requests.
+    // Discover the continuation chain breadth-first, preserving each Cube's
+    // relationship order and requesting each key at most once.
     const queued: Set<string> = new Set();
     const pending: Promise<Cube>[] = [];
     const enqueue = (next: CubeKey | string): void => {
       const nextKeyString: string = keyVariants(next).keyString;
       if (queued.has(nextKeyString)) return;
       queued.add(nextKeyString);
-      // Give each finite read only the chain's remaining budget. A direct
-      // CubeStore snapshot stays a one-shot lookup unless retryUntil was asked for.
+      // Pass the remaining overall budget to each child request. Local-only
+      // CubeStore reads remain snapshots unless the caller asked to keep waiting.
       const remaining: number = deadline === Infinity ? timeout : Math.max(1, deadline - Date.now());
       pending.push(this.cubeRetriever.getCube<Cube>(next, {
         ...options, timeout: remaining,
@@ -646,9 +638,8 @@ export class VeritumRetriever
     };
 
     try {
-      // Start at the requested root and walk the growing queue in continuation
-      // order. The generator's return value distinguishes a full chain from a
-      // missing chunk or an ended lifetime.
+      // Yield chunks in wire order, and report success only after every link
+      // has been received before the caller's deadline or cancellation.
       enqueue(key);
       for (const read of pending) {
         const chunk: Cube = await read;
@@ -712,6 +703,8 @@ export class VeritumRetriever
     new Promise(resolve => this.shutdownPromiseResolve = resolve);
   shutdown(): Promise<void> {
     this._shutdown = true;
+    // End every persistent read scoped to this retriever before resolving its
+    // shutdown promise.
     this.abortOnShutdown.abort();
     this.shutdownPromiseResolve();
     return this.shutdownPromise;
