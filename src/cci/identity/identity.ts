@@ -867,7 +867,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   /** @yields Identity objects for all of this user's public subscriptions */
   async *getPublicSubscriptionIdentities(): AsyncGenerator<Identity> {
     for (const sub of this.getPublicSubscriptionStrings()) {
-      const retrieved: Identity = await this.identityStore.retrieveIdentity(sub);
+      const retrieved: Identity = await this.identityStore.retrieveIdentity(sub, {
+        retryUntil: this.shutdownPromise,
+      });
       if (retrieved !== undefined) yield retrieved;
     }
   }
@@ -881,7 +883,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
    * caller should await the returned Identity's ready promise if required.
    **/
   getPublicSubscriptionIdentity(keyInput: CubeKey|string): Promise<Identity> {
-    return this.identityStore.retrieveIdentity(keyInput);
+    return this.identityStore.retrieveIdentity(keyInput, {
+      retryUntil: this.shutdownPromise,
+    });
   }
 
   getPublicSubscriptionPosts(keyInput: CubeKey|string, options: { format: RetrievalFormat.Veritum, postInfo: true, subscribe?: boolean } ): AsyncGenerator<PostInfo<Veritum>>;
@@ -1158,7 +1162,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         try {
           // Reuse discovered Identities so their background parsing can keep
           // making progress between calls to this snapshot method.
-          id = await this.identityStore.retrieveIdentity(sub);
+          id = await this.identityStore.retrieveIdentity(sub, {
+            retryUntil: this.shutdownPromise,
+          });
         } catch(err) { continue; }
         if (!id) continue;
         recursiveSubs = new Set([...recursiveSubs,
