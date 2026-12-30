@@ -60,6 +60,13 @@ it('recovers the rest of the post list after a missing post becomes available', 
     await vi.waitFor((): void => {
       expect(ui.node.networkManager.scheduler.cubeRequestDetails(key)?.lastTry?.timedOut).toBe(true);
     }, { timeout: 3000 });
+    // Login is usable while the post is still absent; parsing remains pending.
+    await vi.waitFor((): void => { expect(ui.identity?.key).toEqual(author.key); }, { timeout: 3000 });
+    let fullyParsed: boolean = false;
+    void ui.identity.fullyParsed.then((): void => { fullyParsed = true; });
+    await Promise.resolve();
+    expect(fullyParsed).toBe(false);
+    expect(ui.identity.hasPost(olderKey)).toBe(false);
     await remote.cubeStore.addCube(missing);
     await vi.waitFor((): void => { expect(ui.identity?.key).toEqual(author.key); }, { timeout: 3000 });
     await ui.identity.fullyParsed;
