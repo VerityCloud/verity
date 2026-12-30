@@ -1607,8 +1607,13 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** Notify listeners once each requested post representation is available. */
   private async emitPostAdded(key: CubeKey): Promise<void> {
+    // normalise input
     const keyString: string = keyVariants(key).keyString;
+
+    // abort early if feature is not in use
     if (!this.shouldIEmit('postAdded') && !this.shouldIEmit('postAddedCube')) return;
+
+    // TODO continue providing useful comments
     this.postNotifications.get(keyString)?.abort();
     const controller: AbortController = new AbortController();
     this.postNotifications.set(keyString, controller);
