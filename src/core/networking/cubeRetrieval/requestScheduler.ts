@@ -62,6 +62,7 @@ export interface RequestSchedulerOptions {
 
 /** Calculate the forced delay from unsuccessful attempt count and age in seconds. */
 export function cubeRetryDelay(attempts: number, age: number, options: RequestSchedulerOptions): number {
+  // Keep early failures responsive; only repeated, aging failures gain a forced wait.
   if (attempts < options.retryFreeAttempts) return 0;
   const fraction: number = Math.min(1, Math.max(0, age) / options.retryGrowthPeriod);
   return options.retryInitialDelay + (options.retryMaxDelay - options.retryInitialDelay) * fraction ** options.retryGrowthExponent;

@@ -161,6 +161,8 @@ export class VeritumRetriever
    * scheduler. Partial mode skips missing links but retains the chunks already found.
    */
   private async localChunks(key: CubeKey | string, options: GetVeritumOptions): Promise<Cube[]> {
+    // Follow the stored continuation links in order, rejecting a missing link
+    // unless the caller explicitly allows a partial record.
     const pending: (CubeKey | string)[] = [key];
     const seen: Set<string> = new Set();
     const chunks: Cube[] = [];
@@ -210,6 +212,8 @@ export class VeritumRetriever
     // set default options
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
 
+    // Gather the full continuation chain first; only then can its chunks be
+    // safely decompiled into one logical Veritum.
     // Request this Veritum's chunk Cubes
     let chunks: Cube[] = [];  // maybe TODO: get rid of ugly Array conversion?
     if (options.localOnly) {
@@ -712,6 +716,8 @@ export class VeritumRetriever
     new Promise(resolve => this.shutdownPromiseResolve = resolve);
   shutdown(): Promise<void> {
     this._shutdown = true;
+    // Cancel persistent reads owned by this retriever before resolving its
+    // shutdown promise.
     this.abortOnShutdown.abort();
     this.shutdownPromiseResolve();
     return this.shutdownPromise;
