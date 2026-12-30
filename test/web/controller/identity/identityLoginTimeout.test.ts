@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { DummyControllerContext } from '../../../../src/webui/testingDummies';
+import { Identity } from '../../../../src/cci/identity/identity';
 import { IDENTITY_LOGIN_RETRIEVAL_WAIT } from '../../../../src/webui/webuiSettings';
 import { testCciOptions } from '../../../cci/testcci.definitions';
 
@@ -55,6 +56,36 @@ describe('IdentityController login retrieval wait', () => {
       expect(IDENTITY_LOGIN_RETRIEVAL_WAIT).toBe(1);
       expect(context.identityController.options.identityLoginRetrievalWait).toBe(1);
     } finally {
+      await context.identityController.identityStore.shutdown();
+      await context.node.shutdown();
+    }
+  });
+
+  /**
+   * A user logs in with credentials whose Identity root is already stored.
+   * The controller should load that Identity and preserve its display name,
+   * rather than creating an empty replacement after the configured wait.
+   */
+  it('loads an existing Identity before the configured wait expires', async () => {
+    const context: DummyControllerContext = new DummyControllerContext({
+      ...testCciOptions, identityLoginRetrievalWait: 0.5,
+    });
+    await context.identityController.ready;
+    await context.node.readyPromise;
+    const existing: Identity = await Identity.Create(context.node.veritumRetriever, 'existing user', 'password', {
+      ...testCciOptions, subscribeRemoteChanges: false,
+    });
+    try {
+      // Store a profile whose name would differ from a newly created Identity.
+      existing.name = 'Existing profile';
+      await existing.store();
+
+      // Login should recover that profile using the same credentials.
+      await context.identityController.performPasswordLogin(passwordForm('existing user', 'password'));
+      expect(context.identityController.identity.keyString).toBe(existing.keyString);
+      expect(context.identityController.identity.name).toBe('Existing profile');
+    } finally {
+      await existing.shutdown();
       await context.identityController.identityStore.shutdown();
       await context.node.shutdown();
     }
