@@ -384,6 +384,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     this.fullyParsedPromiseResolve = resolve;
   });
 
+  // The root can be ready while referenced Cubes are still arriving; only
+  // fullyParsed waits for those persistent background reads to finish.
   /** True once the root has been parsed and its references registered. */
   private initialParseComplete: boolean = false;
   /** Prevent duplicate resolution when multiple background branches finish. */
@@ -801,6 +803,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
             }], { transform },
         );
         generators.push(subGen);
+        // Keep cancellation attached to both the event stream and the
+        // recursive emitter that supplies it.
         cancelSubscriptionMode = (): void => {
           subGen.cancel();
           void emitter.shutdown();
@@ -1377,6 +1381,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     void this.cubeRetriever.getCubeInfo(keyString, { retryUntil: lifetime })
       .then(async (info: CubeInfo): Promise<void> => {
         if (!info || !shouldContinue() || pendingRetrievals.get(keyString) !== controller) return;
+
+        // Parse this Cube before removing it from the backlog, allowing its
+        // descendants to register their own retrievals first.
         await parse(info);
         if (pendingRetrievals.get(keyString) === controller) {
           pendingRetrievals.delete(keyString);
@@ -1407,6 +1414,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     if (thisCubesKeyString === undefined || alreadyTraversedCubes.includes(thisCubesKeyString)) return;
     else alreadyTraversedCubes.push(thisCubesKeyString);
 
+    // Keep each discovered index available as soon as it arrives, even while
+    // later links in the chain are still being retrieved.
     // accept this index Cube
     // maybe TODO: this duplicates alreadyTraversedCubes...
     if (
@@ -1419,6 +1428,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     if (!(mucOrMucExtension.fields instanceof VerityFields)) return;  // no CCI, no rels
     const fields: VerityFields = mucOrMucExtension.fields as VerityFields;
     if (!fields) return;
+    // Apply each recommendation before starting persistent reads for the next
+    // index Cubes, so the Identity can expose partial discovery as it proceeds.
     // save the subscriptions recommendations provided:
     const subs = fields.getRelationships(
       RelationshipType.SUBSCRIPTION_RECOMMENDATION);
@@ -1614,6 +1625,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     if (!this.shouldIEmit('postAdded') && !this.shouldIEmit('postAddedCube')) return;
 
     // TODO continue providing useful comments
+    // Keep one cancellable notification wait per key so removal or shutdown
+    // can stop retrievals that no longer serve an active post.
     this.postNotifications.get(keyString)?.abort();
     const controller: AbortController = new AbortController();
     this.postNotifications.set(keyString, controller);
@@ -1637,6 +1650,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       }));
     }
+    // Wait for every requested representation, then clear the shared
+    // controller after success or failure so no stale read remains active.
     try { await Promise.all(tasks); }
     catch (error) { logger.warn(`Identity.emitPostAdded(): Could not retrieve ${keyString}: ${error}`); }
     finally {
