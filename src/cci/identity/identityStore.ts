@@ -49,8 +49,10 @@ export class IdentityStore implements Shuttable {
   }
 
   /**
-   * Note that the returned Identity is no necessarily fully ready yet;
-   * caller should await the returned Identity's ready promise if required.
+   * Retrieves an Identity from the network, if we don't have a local copy yet.
+   * Note that the returned Identity is not necessarily fully ready yet;
+   * it might still be parsing it's extension Cubes. It's events and async
+   * generators will provide posts and other data as it becomes available.
    */
   async retrieveIdentity(
       keyInput: CubeKey|string,
@@ -73,16 +75,18 @@ export class IdentityStore implements Shuttable {
       const muc: Cube = await this.cubeRetriever.getCube(key.binaryKey as CubeKey);
       const stored: Identity = this.getIdentity(keyInput);
       if (stored !== undefined) return stored;
+
+      // Sanity check the Identity root MUC
       if (muc === undefined) {
         logger.trace(`IdentityStore.retrieveIdentity(): Cannot retrieve non-stored Identity ${key.keyString} because I could not retrieve its root Cube.`);
         return undefined;
       }
-      // A subscription can refer to an arbitrary Cube. Only Identity roots
-      // can be constructed and traversed as Identities.
       if (!validateIdentityRoot(await muc.getCubeInfo())) return undefined;
+
       // Validation yielded to other callers, so check the store once more.
       const validatedStored: Identity = this.getIdentity(keyInput);
       if (validatedStored !== undefined) return validatedStored;
+
       // construct, store and return Identity object
       try {
         const id: Identity = new Identity(this.cubeRetriever, muc, options);

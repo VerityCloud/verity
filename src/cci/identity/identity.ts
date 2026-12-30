@@ -1370,20 +1370,27 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       shouldContinue: () => boolean,
       parse: (info: CubeInfo) => Promise<void>,
   ): void {
-    // Share outstanding work for each reference and tie it to the Identity.
+    // Sanity check: If this retrieval is already running, do nothing.
     if (pendingRetrievals.has(keyString)) return;
+
+    // Register this retrieval task and define it's abort condition,
+    // i.e. retrieval should be aborted when expressly requested or when the
+    // requesting Identity shuts down.
     const controller: AbortController = new AbortController();
     pendingRetrievals.set(keyString, controller);
     const lifetime: AbortSignal = combineAbortSignals([controller.signal, retrySignal(this.shutdownPromise)]);
 
-    // Process every successful retrieval through the same path. Keep failed
-    // parsing in the backlog so fullyParsed never reports incomplete work.
+    // Fire off the retrieval
     void this.cubeRetriever.getCubeInfo(keyString, { retryUntil: lifetime })
       .then(async (info: CubeInfo): Promise<void> => {
+        // Abort if retrieval permanently failed,
+        // or if there's an external cancellation signal
         if (!info || !shouldContinue() || pendingRetrievals.get(keyString) !== controller) return;
 
-        // Parse this Cube before removing it from the backlog, allowing its
-        // descendants to register their own retrievals first.
+        // Parse this Cube, then remove it from the backlog,
+        // This order ensures further extension Cube references get queued
+        // for retrieval first, avoiding the impression of Identity parsing
+        // being completed if in fact it isn't.
         await parse(info);
         if (pendingRetrievals.get(keyString) === controller) {
           pendingRetrievals.delete(keyString);
@@ -1492,11 +1499,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     // prepare return promises
     const retPromises: Promise<void>[] = [];
 
+    // parse this Cube's post references
     const myPostRels: Relationship[] = fields.getRelationships(
       RelationshipType.MYPOST);
-
-    // Advertise each linked key before fetching it. A missing post is still
-    // part of the list, but parsing its descendants waits for the Cube.
     for (const postrel of myPostRels) {
       if (this.hasPost(postrel.remoteKey)) {
         // if we'we already parsed this post, skip it
@@ -1617,32 +1622,43 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   }
 
   /** Notify listeners once each requested post representation is available. */
-  private async emitPostAdded(key: CubeKey): Promise<void> {
+  private emitPostAdded(key: CubeKey): Promise<void> {
     // normalise input
     const keyString: string = keyVariants(key).keyString;
 
     // abort early if feature is not in use
     if (!this.shouldIEmit('postAdded') && !this.shouldIEmit('postAddedCube')) return;
 
-    // TODO continue providing useful comments
-    // Keep one cancellable notification wait per key so removal or shutdown
-    // can stop retrievals that no longer serve an active post.
+    // Register the task to emit this post
+    // (which of course can only be done once it has been retrieved).
+    // Only keep one task per post; if for some unexpected reason there already
+    // is one for the same key, cancel it first.
     this.postNotifications.get(keyString)?.abort();
     const controller: AbortController = new AbortController();
     this.postNotifications.set(keyString, controller);
+
+    // Prepare the retrieval lifetime params, i.e. before we initiate
+    // retrieving the post we decide when this retrieval should eventually be cancelled.
     const lifetime: AbortSignal = combineAbortSignals([controller.signal, retrySignal(this.shutdownPromise)]);
     const stillNeeded = (): boolean => !lifetime.aborted && this.hasPost(key) &&
       this.postNotifications.get(keyString) === controller;
 
-    // A Veritum can require several Cubes; emit only after all are available.
+    // Based on which events clients are listening for,
+    // retrieve & emit the post as Veritum, or single Cube, or both.
     const tasks: Promise<void>[] = [];
+
+    // Veritum emit requested:
     if (this.shouldIEmit('postAdded') && this.veritumRetriever) {
       tasks.push(this.veritumRetriever.getVeritum(key, { retryUntil: lifetime }).then((veritum: Veritum): void => {
+        // A Veritum can require several Cubes;
+        // emit only after the full Veritum is available.
         if (veritum && stillNeeded() && this.shouldIEmit('postAdded')) {
           this.emit('postAdded', { main: veritum, author: this, done: Promise.resolve(), isDone: true });
         }
       }));
     }
+
+    // Single-Cube emit requested:
     if (this.shouldIEmit('postAddedCube') && this.cubeRetriever) {
       tasks.push(this.cubeRetriever.getCube<CoreCube>(key, { retryUntil: lifetime }).then((cube: CoreCube): void => {
         if (cube && stillNeeded() && this.shouldIEmit('postAddedCube')) {
@@ -1650,14 +1666,15 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       }));
     }
+
     // Wait for every requested representation, then clear the shared
     // controller after success or failure so no stale read remains active.
-    try { await Promise.all(tasks); }
-    catch (error) { logger.warn(`Identity.emitPostAdded(): Could not retrieve ${keyString}: ${error}`); }
-    finally {
+    return Promise.all(tasks).catch(error => {
+      logger.warn(`Identity.emitPostAdded(): Could not retrieve ${keyString}, error: ${error}`);
+    }).finally(() => {
       if (this.postNotifications.get(keyString) === controller) this.postNotifications.delete(keyString);
       controller.abort();
-    }
+    }).then();
   }
 
   private async emitPostKeyAdded(key: CubeKey): Promise<void> {
