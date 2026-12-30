@@ -28,6 +28,9 @@ export interface IdentityControllerOptions
    */
   autoCreateIdentityName?: string;
 
+  /** Maximum time in seconds to look for an existing Identity during login. */
+  identityLoginRetrievalWait?: number;
+
   /**
    * This options allows to override the default login status view.
    * Used mainly for testing. You probably won't want to use this.
@@ -135,7 +138,7 @@ export class IdentityController extends VerityController {
       // Block app for up to one second trying to fetch existing Identity.
       // If not successful, Identity will be constructed empty and may later
       // adopt the existing root Cube as it arrives.
-      timeout: 1000,
+      timeout: Math.max(1, this.options.identityLoginRetrievalWait * 1000),
     });
     // TODO provide proper feedback if login fails; just constructing a new Identity on e.g. a network error or a type is a very confusing user experience
     if (identity === undefined) {
@@ -177,7 +180,7 @@ export class IdentityController extends VerityController {
       // Block app for up to one second trying to fetch existing Identity.
       // If not successful, will show an error.
       // TODO give immediate feedback, then allow much more time for background retrieval
-      timeout: 1000,
+      timeout: Math.max(1, this.options.identityLoginRetrievalWait * 1000),
     });
     if (identity === undefined) {
       this.contentAreaView?.makeAlert?.(
@@ -255,6 +258,7 @@ export class IdentityController extends VerityController {
     // Set default options
     this.options.autoCreateIdentity ??= WebuiSettings.AUTO_CREATE_IDENTITY;
     this.options.autoCreateIdentityName ??= WebuiSettings.AUTO_CREATE_IDENTITY_NAME;
+    this.options.identityLoginRetrievalWait ??= WebuiSettings.IDENTITY_LOGIN_RETRIEVAL_WAIT;
 
     this.identity = this.options.identity;  // implicitly calls showLoginStatus()
 
