@@ -384,8 +384,6 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     this.fullyParsedPromiseResolve = resolve;
   });
 
-  // Keep root readiness separate from full completion: extension Cubes may
-  // remain unavailable while the Identity is already useful to its caller.
   /** True once the root has been parsed and its references registered. */
   private initialParseComplete: boolean = false;
   /** Prevent duplicate resolution when multiple background branches finish. */
@@ -430,8 +428,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       readonly options: IdentityOptions = {},
   ){
     super();
-    // Bind the available retrieval layers so each operation can use the
-    // highest-level interface the caller supplied.
+    // Remember my Cube retrieval thingie.
+    // It could be a CubeStore, a CubeRetriever, a VeritumRetriever, or any
+    // custom class implementing the appropriate interface.
     if (typeof cubeStoreOrRetriever?.['getVeritum'] === 'function') {
       // we have a VeritumRetriever!
       this.veritumRetriever = cubeStoreOrRetriever as VeritumRetrievalInterface<any>;
@@ -442,13 +441,13 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       this.cubeRetriever = cubeStoreOrRetriever;
       this.cubeStore = cubeStoreOrRetriever?.cubeStore;
     }
-    // Reuse the caller's store when available so repeated references resolve
-    // to the same Identity instance.
+    // Adopt or initialise Identity store.
+    // Note that we deliberately seed this into the user-supplied options object
+    // to encourage IdentityStore sharing between Identities.
     if (options.identityStore === undefined) {
       options.identityStore = new IdentityStore(this.veritumRetriever ?? this.cubeRetriever);
     }
-
-    // Copy options and fill in the Identity-specific defaults.
+    // Copy options and set defaults
     this.options = { ...options };
     this.options.minMucRebuildDelay ??= DEFAULT_MIN_MUC_REBUILD_DELAY;
     this.options.requiredDifficulty ??= Settings.REQUIRED_DIFFICULTY;
@@ -456,12 +455,12 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     this.options.idmucApplicationString ??= DEFAULT_IDMUC_APPLICATION_STRING;
     this.options.idmucEncryptionContextString ??= DEFAULT_IDMUC_ENCRYPTION_CONTEXT_STRING;
 
-    // Parse an existing root immediately, or build a new root from the master
-    // key. Referenced Cubes continue parsing in the background.
-    if (mucOrMasterkey instanceof CoreCube) {
+    // are we loading or creating an Identity?
+    if (mucOrMasterkey instanceof CoreCube) {  // checking for the more generic Cube instead of cciCube as this is the more correct branch compared to handling this as a KeyPair (also Cube subclass handling is not completely clean yet throughout our codebase)
+      // Parse the root now and allow referenced Cubes to arrive later.
       void this.demarshall(mucOrMasterkey);
       this.finishInitialParse();
-    } else {
+    } else {  // create new Identity
       if (Settings.RUNTIME_ASSERTIONS && !(Buffer.isBuffer(mucOrMasterkey))) {
         throw new ApiMisuseError("Identity constructor: Master key must be a NodeJS Buffer (make sure you passed the right argument and no library [e.g. jsdom] has polluted the environment with incompatible types of Buffers)");
       }
@@ -477,8 +476,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       this.finishInitialParse();
     }
 
-    // Follow updates from the same Identity on other nodes when the caller has
-    // not opted out of remote synchronization.
+    // Subscribe to remote Identity updates (i.e. same user using multiple devices)
     if (!(options?.subscribeRemoteChanges === false)) {  // unless explicitly opted out
       // TODO: We should probably just require subscribeCube() in
       //   CubeRetrievalInterface, including an option to yield the current
@@ -498,7 +496,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       }
     }
 
-    // Publish this instance to the shared store after its local state is ready.
+    // ensure we are present in the IdentityStore
     const added: boolean = options.identityStore.addIdentity(this);
     if (!added) {
       logger.warn(`Identity constructor ${this.keyString}: Conflicting Identity of same key already present in IdentityStore. This is most likely a bug in application code; please check your Identity management.`);
@@ -680,8 +678,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   getPosts(
     options: GetPostsOptions = {},
   ): GetPostsGenerator<CoreCube|Veritum|PostInfo<CoreCube|Veritum>> {
-    // Resolve the output format and recursion defaults before building the
-    // stream of this Identity's own posts and any subscribed posts.
+    // set default options
     options.format ??= this.veritumRetriever? RetrievalFormat.Veritum: RetrievalFormat.Cube;
     options.subscriptionDepth ??= 0;
 
@@ -715,8 +712,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       if (options.recursionExclude.has(this.keyString)) return;
       else options.recursionExclude.add(this.keyString);
 
-      // Retrieve this Identity's posts in the requested representation and
-      // attach authorship metadata when the caller asked for it.
+      // Get all my posts (as retrieval promises)
       const minePromises: Promise<CoreCube|Veritum|PostInfo<CoreCube|Veritum>>[] = [];
       // TODO BUGBUG FIXME: metadata resolution only works with a VeritumRetriever, not with a CubeRetriever
       const retrievalFn: (key: CubeKey|string, options: GetVeritumOptions) => Promise<CoreCube|Veritum|PostInfo<CoreCube|Veritum>> =
@@ -740,8 +736,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
           }
         }
       }
-      // Build finite generators for posts already known to this Identity and
-      // to the requested depth of its public subscriptions.
+      // Prepare Generator for my posts
       generators.push(resolveAndYield(minePromises));
       existingPostGens++;
 
@@ -758,8 +753,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       }
 
-      // In subscription mode, add an event-backed generator for future posts;
-      // its cancellation also shuts down the recursive event subscriptions.
+      // In subscription mode, our generator keeps going endlessly
+      // and yields new data as it arrives.
       if (options.subscribe) {
         // Spawn an appropriate event emitter
         const emitter = this.getRecursiveEmitter({
@@ -813,8 +808,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       }
     }
 
-    // Merge existing and future results, and propagate cancellation to both
-    // the merged stream and the event source it owns.
+    // Merge all those generators
     const ret: GetPostsGenerator<CoreCube|Veritum|PostInfo<CoreCube|Veritum>> =
       mergeAsyncGenerators(...generators);
     const cancelMerged: () => void = ret.cancel;
@@ -1124,19 +1118,17 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     new Promise(resolve => this.shutdownPromiseResolve = resolve);
 
   shutdown(): Promise<void> {
-    // End the Identity lifetime before releasing its background work so no
-    // late result can be applied after shutdown begins.
+    // mark myself as shutting down
     this._shutdown = true;
-
-    // Cancel each class of persistent retrieval. Any unfinished fullyParsed
-    // promise stays pending because the Identity can no longer finish its work.
+    // Cancel ongoing extension discovery. The full-parse promise intentionally
+    // stays pending because a closed Identity can no longer finish its work.
     for (const notification of this.postNotifications.values()) notification.abort();
     this.postNotifications.clear();
     for (const retrieval of this.postRetrievals.values()) retrieval.abort();
     for (const retrieval of this.subscriptionIndexRetrievals.values()) retrieval.abort();
     this.postRetrievals.clear();
     this.subscriptionIndexRetrievals.clear();
-    // Detach root updates and remove this instance from its shared store.
+    // cancel event subscriptions
     this.cubeStore?.removeListener("cubeAdded", this.mergeRemoteChanges);
     // TODO cancel subscriptions with my subscribed Identites
     // remove myself from my IdentityStore
@@ -1385,9 +1377,6 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     void this.cubeRetriever.getCubeInfo(keyString, { retryUntil: lifetime })
       .then(async (info: CubeInfo): Promise<void> => {
         if (!info || !shouldContinue() || pendingRetrievals.get(keyString) !== controller) return;
-
-        // Register any newly discovered references before releasing this one,
-        // so full parsing never appears complete between parent and child work.
         await parse(info);
         if (pendingRetrievals.get(keyString) === controller) {
           pendingRetrievals.delete(keyString);
@@ -1406,8 +1395,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       mucOrMucExtension: Cube,
       alreadyTraversedCubes: string[] = []
   ): Promise<void> {
-    // Stop when this Identity cannot retrieve references or when this branch
-    // has no new Cube to inspect.
+    // sanity check
     if (this.cubeRetriever === undefined) {
       logger.error("Identity.recursiveParsePublicSubscriptions(): This Identity is running in read-only mode (i.e. does not have a CubeRetriever reference), thus recursiveParsePublicSubscriptions() is not possible.");
       return;
@@ -1419,8 +1407,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     if (thisCubesKeyString === undefined || alreadyTraversedCubes.includes(thisCubesKeyString)) return;
     else alreadyTraversedCubes.push(thisCubesKeyString);
 
-    // Record each newly discovered index once so callers can inspect the
-    // subscription chain even while later indices are still being retrieved.
+    // accept this index Cube
     // maybe TODO: this duplicates alreadyTraversedCubes...
     if (
         !mucOrMucExtension.getKeyIfAvailable().equals(this.key) &&
@@ -1428,19 +1415,17 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     ) {
       this._publicSubscriptionIndices.push(mucOrMucExtension);
     }
-    // Read subscription recommendations from this index before following its
-    // links to older index Cubes.
+    // now parse it!
     if (!(mucOrMucExtension.fields instanceof VerityFields)) return;  // no CCI, no rels
     const fields: VerityFields = mucOrMucExtension.fields as VerityFields;
     if (!fields) return;
-    // Add the subscriptions carried by this index to the Identity's view.
+    // save the subscriptions recommendations provided:
     const subs = fields.getRelationships(
       RelationshipType.SUBSCRIPTION_RECOMMENDATION);
     for (const sub of subs) {
       this.addPublicSubscription(sub.remoteKey);
     }
-    // Keep each referenced index alive until it arrives, then continue walking
-    // the chain with the same visited set.
+    // recurse through further index cubes, if any:
     const furtherIndices = fields.getRelationships(
       RelationshipType.SUBSCRIPTION_RECOMMENDATION_INDEX);
     for (const furtherIndex of furtherIndices) {
@@ -1467,8 +1452,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
       mucOrMucExtension: CoreCube,
       alreadyTraversedCubes: string[],  // TODO make this a Set
   ): Promise<void> {
-    // Stop on unsupported retrieval, missing input, or a Cube already visited
-    // by this branch; these checks keep malformed cycles from repeating work.
+    // sanity check
     if (this.cubeRetriever === undefined) {
       logger.warn("Identity.recursiveParsePostReferences(): This Identity is running in read-only mode (i.e. does not have a CubeRetriever reference), thus posts will not be parsed.");
       return;
@@ -1488,7 +1472,6 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     }
     else { alreadyTraversedCubes.push(thisCubesKeyString) }
 
-    // Only CCI fields can carry the post references this traversal understands.
     if (!(mucOrMucExtension.fields instanceof VerityFields)) {
       return new Promise<void>(resolve => resolve());  // no CCI, no rels
     }
@@ -1501,8 +1484,8 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     const myPostRels: Relationship[] = fields.getRelationships(
       RelationshipType.MYPOST);
 
-    // Advertise every post reference immediately, including missing Cubes.
-    // Its descendants are followed later when the referenced Cube arrives.
+    // Advertise each linked key before fetching it. A missing post is still
+    // part of the list, but parsing its descendants waits for the Cube.
     for (const postrel of myPostRels) {
       if (this.hasPost(postrel.remoteKey)) {
         // if we'we already parsed this post, skip it
@@ -1624,13 +1607,13 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** Notify listeners once each requested post representation is available. */
   private async emitPostAdded(key: CubeKey): Promise<void> {
-    // Normalize the key and skip retrieval entirely when nobody observes the
-    // corresponding post events.
+    // normalise input
     const keyString: string = keyVariants(key).keyString;
+
+    // abort early if feature is not in use
     if (!this.shouldIEmit('postAdded') && !this.shouldIEmit('postAddedCube')) return;
 
-    // Replace any older wait for this key, then tie the new wait to both the
-    // post's continued presence and the Identity's lifetime.
+    // TODO continue providing useful comments
     this.postNotifications.get(keyString)?.abort();
     const controller: AbortController = new AbortController();
     this.postNotifications.set(keyString, controller);
@@ -1638,8 +1621,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     const stillNeeded = (): boolean => !lifetime.aborted && this.hasPost(key) &&
       this.postNotifications.get(keyString) === controller;
 
-    // Retrieve each requested representation independently. A Veritum event
-    // waits for its entire continuation chain; a Cube event needs only one.
+    // A Veritum can require several Cubes; emit only after all are available.
     const tasks: Promise<void>[] = [];
     if (this.shouldIEmit('postAdded') && this.veritumRetriever) {
       tasks.push(this.veritumRetriever.getVeritum(key, { retryUntil: lifetime }).then((veritum: Veritum): void => {
@@ -1655,8 +1637,6 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
         }
       }));
     }
-    // Keep notifications active while any representation is missing, then
-    // release their controller once all requested events have been handled.
     try { await Promise.all(tasks); }
     catch (error) { logger.warn(`Identity.emitPostAdded(): Could not retrieve ${keyString}: ${error}`); }
     finally {
