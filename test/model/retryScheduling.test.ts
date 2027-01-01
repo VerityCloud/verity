@@ -86,6 +86,36 @@ describe('persistent Cube scheduling', () => {
   }, 30000);
 
   /**
+   * A timed-out request and a full batch of newly requested keys have equal
+   * scheduling scores. The earlier queued request must fit in the next message;
+   * otherwise repeated equal-score arrivals could indefinitely postpone it.
+   */
+  it('serves equal-score requests in queue order across attempts', async () => {
+    // At time zero, a first attempt sent at 1 ms and a request created at
+    // 6 ms have equal scores when one attempt costs 5 ms of priority.
+    vi.setSystemTime(0);
+    scheduler.options.retryPriorityPenalty = 0.005;
+    const capacity: number = NetConstants.MAX_CUBES_PER_MESSAGE;
+    const owner: AbortController = new AbortController();
+    void scheduler.requestCube(key(0), { retryUntil: owner.signal });
+    await vi.advanceTimersByTimeAsync(6);
+    expect(peer.sentMessages).toHaveLength(1);
+
+    // The failed request is queued before these new keys, and all are
+    // eligible together when the next scheduler turn runs.
+    for (let i: number = 1; i <= capacity; i++) {
+      void scheduler.requestCube(key(i), { retryUntil: owner.signal });
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    const batch: CubeRequestMessage = peer.sentMessages[1] as CubeRequestMessage;
+    const sent: number[] = Array.from(batch.cubeKeys(), (k: CubeKey): number => k.readUInt32BE());
+    expect(sent).toHaveLength(capacity);
+    expect(sent[0]).toBe(0);
+    expect(sent).not.toContain(capacity);
+    owner.abort();
+  }, 30000);
+
+  /**
    * A full backlog of failed requests competes with new requests. The new
    * requests fit in the next message and its unused slots carry older work.
    * Once the older work has waited long enough it also gets priority.
