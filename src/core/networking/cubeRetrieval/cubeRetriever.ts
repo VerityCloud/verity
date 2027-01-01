@@ -1,4 +1,3 @@
-import { RetrievalLifetimeRegistry } from "../../cube/cubeRetrievalUtil";
 import type { CubeInfo } from "../../cube/cubeInfo";
 import type { CubeStore } from "../../cube/cubeStore";
 import type { CoreCube } from "../../cube/coreCube";
@@ -32,8 +31,6 @@ export interface CubeSubscribeRetrieverOptions extends CubeSubscribeOptions {
  * CubeStore or needs to be requested over the wire.
  */
 export class CubeRetriever implements CubeRetrievalInterface<CubeRequestOptions> {
-  /** Reuse converted shutdown signals across reads made through this retriever. */
-  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
 
   constructor(
     readonly cubeStore: CubeStore,
@@ -54,7 +51,7 @@ export class CubeRetriever implements CubeRetrievalInterface<CubeRequestOptions>
       keyInput: CubeKey | string,
       options: CubeRequestOptions = undefined,  // undefined = will use RequestScheduler's default
   ): Promise<CubeInfo> {
-    const signal: AbortSignal = this.retrievalLifetimes.signalFor(options?.retryUntil);
+    const signal: AbortSignal = this.cubeStore.retrievalLifetimes.signalFor(options?.retryUntil);
     if (signal?.aborted) return undefined;
 
     // Prefer the local copy. Check cancellation again after the asynchronous

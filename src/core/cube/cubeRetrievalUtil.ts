@@ -29,7 +29,7 @@ export function combineAbortSignals(signals: readonly AbortSignal[]): AbortSigna
 /** A single shutdown hook can govern many independent retrievals. */
 export type RetrievalLifetime = AbortSignal | Promise<unknown>;
 
-/** Owns the cached signals used by one retrieval service or application module. */
+/** Owns cached signals shared by the retrieval services using a CubeStore. */
 export class RetrievalLifetimeRegistry {
   /** Reuse one cancellation signal for each long-lived shutdown promise. */
   private readonly shutdownSignals: WeakMap<Promise<unknown>, AbortSignal> = new WeakMap();

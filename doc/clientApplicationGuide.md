@@ -319,9 +319,8 @@ it waits for local additions without sending network requests. Omit
 `retryUntil` for ordinary finite reads, including snapshots that should
 return immediately with the available chunks.
 
-If the caller has no shutdown hook, keep a `RetrievalLifetimeRegistry` in an
-object that outlives the caller and pass
-`retryUntil: registry.untilCollected(this)`. This is best effort. JavaScript
+If the caller has no shutdown hook, pass
+`retryUntil: node.cubeStore.retrievalLifetimes.untilCollected(this)`. This is best effort. JavaScript
 does not guarantee when finalizers run, and a pending callback that captures
 the owner can keep it alive. Prefer explicit shutdown whenever possible.
 

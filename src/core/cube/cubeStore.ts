@@ -92,8 +92,8 @@ export interface AddCubeOptions {
 }
 
 export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRetrievalInterface, CubeEmitter, Shuttable {
-  /** Reuse converted shutdown signals for local persistent reads. */
-  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
+  /** Share retrieval lifetimes between this store and its clients. */
+  readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
 
   readyPromise: Promise<undefined>;
 

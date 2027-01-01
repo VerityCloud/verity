@@ -14,7 +14,7 @@ import { asCubeKey, KeyVariants, keyVariants } from '../../core/cube/keyUtil';
 import { CubeStore } from '../../core/cube/cubeStore';
 import { CubeEmitter, CubeRetrievalInterface } from "../../core/cube/cubeRetrieval.definitions";
 import { CubeInfo } from '../../core/cube/cubeInfo';
-import { combineAbortSignals, RetrievalLifetimeRegistry } from '../../core/cube/cubeRetrievalUtil';
+import { combineAbortSignals } from '../../core/cube/cubeRetrievalUtil';
 import { CubeKey, CubeType } from '../../core/cube/coreCube.definitions';
 import { CubeRetriever } from '../../core/networking/cubeRetrieval/cubeRetriever';
 
@@ -120,8 +120,6 @@ import { Veritable } from '../cube/veritable.definition';
  * TODO: Specify maximums to make sure all of that nicely fits into a single MUC.
  */
 export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitter, Shuttable {
-  /** Reuse one shutdown signal across this Identity's persistent reads. */
-  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
 
   //###
   // #region Static Construction methods
@@ -868,10 +866,14 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
   /** @yields Identity objects for all of this user's public subscriptions */
   async *getPublicSubscriptionIdentities(): AsyncGenerator<Identity> {
+    // An Identity may rely on a separately supplied IdentityStore to retrieve subscriptions.
+    const cubeStore: CubeStore = this.cubeStore ?? this.identityStore?.cubeStore;
+    if (!cubeStore) return;
+
     // Request all subscriptions together so an unavailable Identity cannot
     // hold up other subscriptions that are already available.
     const controller: AbortController = new AbortController();
-    const lifetime: AbortSignal = combineAbortSignals([controller.signal, this.retrievalLifetimes.signalFor(this.shutdownPromise)]);
+    const lifetime: AbortSignal = combineAbortSignals([controller.signal, cubeStore.retrievalLifetimes.signalFor(this.shutdownPromise)]);
     const retrievals: Promise<Identity>[] = Array.from(this.getPublicSubscriptionStrings(),
       (sub: string): Promise<Identity> => this.identityStore.retrieveIdentity(sub, { retryUntil: lifetime }));
 
@@ -1394,7 +1396,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     // requesting Identity shuts down.
     const controller: AbortController = new AbortController();
     pendingRetrievals.set(keyString, controller);
-    const lifetime: AbortSignal = combineAbortSignals([controller.signal, this.retrievalLifetimes.signalFor(this.shutdownPromise)]);
+    const lifetime: AbortSignal = combineAbortSignals([controller.signal, this.cubeStore.retrievalLifetimes.signalFor(this.shutdownPromise)]);
 
     // Fire off the retrieval
     void this.cubeRetriever.getCubeInfo(keyString, { retryUntil: lifetime })
@@ -1643,7 +1645,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     const keyString: string = keyVariants(key).keyString;
 
     // abort early if feature is not in use
-    if (!this.shouldIEmit('postAdded') && !this.shouldIEmit('postAddedCube')) return;
+    if ((!this.shouldIEmit('postAdded') && !this.shouldIEmit('postAddedCube')) || !this.cubeStore) return;
 
     // Register the task to emit this post
     // (which of course can only be done once it has been retrieved).
@@ -1655,7 +1657,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
 
     // Prepare the retrieval lifetime params, i.e. before we initiate
     // retrieving the post we decide when this retrieval should eventually be cancelled.
-    const lifetime: AbortSignal = combineAbortSignals([controller.signal, this.retrievalLifetimes.signalFor(this.shutdownPromise)]);
+    const lifetime: AbortSignal = combineAbortSignals([controller.signal, this.cubeStore.retrievalLifetimes.signalFor(this.shutdownPromise)]);
     const stillNeeded = (): boolean => !lifetime.aborted && this.hasPost(key) &&
       this.postNotifications.get(keyString) === controller;
 

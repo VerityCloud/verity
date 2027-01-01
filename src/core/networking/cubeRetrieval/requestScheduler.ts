@@ -11,7 +11,6 @@ import { KeyRequestMessage, KeyRequestMode, SubscriptionConfirmationMessage, Sub
 import { ShortenableTimeout } from '../../helpers/shortenableTimeout';
 import { CubeFieldType, type NotificationKey, type CubeKey } from '../../cube/coreCube.definitions';
 import type { CubeRetrievalOptions } from '../../cube/cubeRetrieval.definitions';
-import { RetrievalLifetimeRegistry } from '../../cube/cubeRetrievalUtil';
 import { cubeContest, getCurrentEpoch, shouldRetainCube } from '../../cube/cubeUtil';
 import { asCubeKey, keyVariants } from '../../cube/keyUtil';
 
@@ -108,8 +107,6 @@ export interface CubeSubscribeOptions extends CubeRequestOptions {
  * on local application's requests.
  */
 export class RequestScheduler implements Shuttable {
-  /** Reuse converted shutdown signals across scheduled requests. */
-  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
   /** Index by Cube key, then by requested peer ID (undefined for any peer). */
   private readonly requestedCubes: Map<string, Map<string, ScheduledCubeRequest>> = new Map();
   /** Requests awaiting their first attempt; in-flight work is in neither queue. */
@@ -182,7 +179,7 @@ export class RequestScheduler implements Shuttable {
     // Reject work before creating request state when the scheduler or caller
     // has already ended its lifetime.
     if (this._shutdown) return Promise.resolve(undefined);
-    const signal: AbortSignal = this.retrievalLifetimes.signalFor(options.retryUntil);
+    const signal: AbortSignal = this.networkManager.cubeStore.retrievalLifetimes.signalFor(options.retryUntil);
     if (signal?.aborted) return Promise.resolve(undefined);
 
     // Normalize the key and validate an optional explicit destination before
