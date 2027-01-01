@@ -17,12 +17,15 @@ import { Identity } from "./identity";
 import { validateIdentityRoot } from "./identityHelpers";
 import { verifyAuthorship } from "./identityUtil";
 
+/** Cache Identity objects and resolve roots for callers with independent lifetimes. */
 export class IdentityStore implements Shuttable {
   private identityMap: Map<string, Identity> = new Map();
   /** Retrievals waiting for another caller to add the same Identity. */
   private readonly pendingIdentityWaiters: Map<string, Set<(id: Identity | undefined) => void>> = new Map();
+  /** Source of Identity root Cubes for keys not already cached. */
   private cubeRetriever: CubeRetrievalInterface<any>;
 
+  /** Use the supplied Cube source for uncached Identity roots. */
   constructor(cubeRetriever: CubeRetrievalInterface<any>) {
     this.cubeRetriever = cubeRetriever;
   }

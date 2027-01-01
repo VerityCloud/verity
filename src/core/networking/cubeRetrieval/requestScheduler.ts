@@ -45,18 +45,29 @@ export interface RequestSchedulerOptions {
    **/
   lightNode?: boolean;
 
+  /** Selects the peer for requests without an explicit destination. */
   requestStrategy?: RequestStrategy;
+  /** Base interval between scheduled request rounds, in milliseconds. */
   requestInterval?: number;
+  /** How strongly peer connectivity changes the request interval. */
   requestScaleFactor?: number;
+  /** Default caller deadline for a finite Cube request, in milliseconds. */
   requestTimeout?: number;
+  /** Reserved retry-count option; persistent retries use the settings below. */
   requestRetries?: number;
+  /** Delay used to batch newly requested Cubes, in milliseconds. */
   interactiveRequestDelay?: number;
-  /** Persistent retry settings; durations and priority penalty are seconds. */
+  /** Unsuccessful attempts allowed before forced backoff begins. */
   retryFreeAttempts?: number;
+  /** First forced delay after free attempts, in seconds. */
   retryInitialDelay?: number;
+  /** Maximum forced delay between attempts, in seconds. */
   retryMaxDelay?: number;
+  /** Age at which the forced delay reaches its maximum, in seconds. */
   retryGrowthPeriod?: number;
+  /** Exponent controlling how the forced delay grows over time. */
   retryGrowthExponent?: number;
+  /** Priority cost per attempt when requests compete, in seconds. */
   retryPriorityPenalty?: number;
 }
 
@@ -68,9 +79,13 @@ export function cubeRetryDelay(attempts: number, age: number, options: RequestSc
   return options.retryInitialDelay + (options.retryMaxDelay - options.retryInitialDelay) * fraction ** options.retryGrowthExponent;
 }
 
+/** Options controlling a network Cube request and its caller's lifetime. */
 export interface CubeRequestOptions extends CubeRetrievalOptions {
+  /** Delay before the first scheduled attempt, in milliseconds. */
   scheduleIn?: number;
+  /** Caller deadline for a finite request, in milliseconds. */
   timeout?: number;
+  /** Restrict this request to a specific peer. */
   requestFrom?: NetworkPeerIf;
 }
 
@@ -121,6 +136,7 @@ export class RequestScheduler implements Shuttable {
   private expectedNotifications: Map<string, CubeRequest> = new Map();
   /** Cubes (MUC, PMUC) subscribed to by the user */
   private subscribedCubes: Map<string, CubeSubscription> = new Map();
+  /** Notification keys with active network subscriptions. */
   private subscribedNotifications: Map<string, CubeSubscription> = new Map();
 
   /**
@@ -143,6 +159,7 @@ export class RequestScheduler implements Shuttable {
    **/
   private expectedKeyResponses: Map<NetworkPeerIf, ShortenableTimeout> = new Map();
 
+  /** Initialize scheduler defaults and listen for Cubes added to local storage. */
   constructor(
     readonly networkManager: NetworkManagerIf,
     readonly options: RequestSchedulerOptions = {},
@@ -246,6 +263,7 @@ export class RequestScheduler implements Shuttable {
     peer.sendCubeRequest(keys);
   }
 
+  /** Request several Cubes and return one promise for each key. */
   // TODO remove? caller can call requestCube in a loop directly
   requestCubes(keys: CubeKey[]): Promise<CubeInfo>[];
   requestCubes(keys: CubeInfo[]): Promise<CubeInfo>[];
@@ -434,6 +452,7 @@ export class RequestScheduler implements Shuttable {
     return sub;
   }
 
+  /** Subscribe to notifications under the specified recipient key. */
   subscribeNotifications(
       key: NotificationKey,
       options: CubeSubscribeOptions = {},
@@ -470,6 +489,7 @@ export class RequestScheduler implements Shuttable {
     this.subscribedNotifications.delete(key.keyString);
   }
 
+  /** Complete the matching subscription request when a peer confirms it. */
   handleSubscriptionConfirmation(msg: SubscriptionConfirmationMessage, fromPeer?: NetworkPeerIf): void {
     // fetch the pending request using peer-specific key if peer is provided
     const keyBlob = keyVariants(msg.requestedKeyBlob);
@@ -495,6 +515,7 @@ export class RequestScheduler implements Shuttable {
     }
   }
 
+  /** Whether a key has an outstanding request or, optionally, subscription. */
   cubeAlreadyRequested(
       keyInput: CubeKey | string,
       includeSubscriptions: boolean = true,
@@ -505,10 +526,12 @@ export class RequestScheduler implements Shuttable {
       (includeSubscriptions && this.subscribedCubes.has(key.keyString));
   }
 
+  /** Whether a Cube key has an active subscription. */
   cubeAlreadySubscribed(keyInput: CubeKey | string): boolean {
     return this.subscribedCubes.has(keyVariants(keyInput).keyString);
   }
 
+  /** Whether a notification key has an outstanding request or subscription. */
   notificationsAlreadyRequested(
     recipientKey: CubeKey | string,
     includeSubscriptions: boolean = true,
@@ -529,10 +552,12 @@ export class RequestScheduler implements Shuttable {
     return !!req;
   }
 
+  /** Whether a notification key has an active subscription. */
   notificationsAlreadySubscribed(recipientKey: NotificationKey | string): boolean {
     return this.subscribedNotifications.has(keyVariants(recipientKey).keyString);
   }
 
+  /** Return the existing request promise for a key, if one is active. */
   existingCubeRequest(keyInput: CubeKey | string): Promise<CubeInfo> {
     return this.cubeRequestDetails(keyInput)?.promise;
   }
@@ -558,6 +583,7 @@ export class RequestScheduler implements Shuttable {
     const key = keyVariants(keyInput);
     return this.subscribedCubes.get(key.keyString);
   }
+  /** Expose the active notification subscription for diagnostics. */
   notificationSubscriptionDetails(keyInput: NotificationKey | string): CubeSubscription {
     const key = keyVariants(keyInput);
     return this.subscribedNotifications.get(key.keyString);
@@ -651,6 +677,7 @@ export class RequestScheduler implements Shuttable {
     return true;
   }
 
+  /** Schedule the next full-node key request after the given delay. */
   scheduleKeyRequest(millis: number = undefined): boolean {
     // do not accept any calls if this scheduler has already been shut down
     if (this._shutdown) return false;
@@ -832,11 +859,15 @@ export class RequestScheduler implements Shuttable {
    * our methods will refuse service on further calls.
    */
   private _shutdown: boolean = false;
+  /** Whether the scheduler has stopped accepting work. */
   get shuttingDown(): boolean { return this._shutdown }
+  /** Complete the shutdown promise after pending work is released. */
   private shutdownPromiseResolve: () => void;
+  /** Resolves when this scheduler shuts down. */
   shutdownPromise: Promise<void> =
     new Promise(resolve => this.shutdownPromiseResolve = resolve);
 
+  /** Stop timers, detach store listeners and resolve outstanding requests. */
   shutdown(): Promise<void> {
     this._shutdown = true;
     this.shutdownPromiseResolve();
@@ -856,6 +887,7 @@ export class RequestScheduler implements Shuttable {
 
 
 
+  /** Adjust the request interval for the current number of online peers. */
   private calcRequestScaleFactor(): number {
     const conn = this.networkManager.onlinePeerCount;
     const max = this.networkManager.options.maximumConnections;
@@ -969,6 +1001,7 @@ export class RequestScheduler implements Shuttable {
     this.scheduleKeyRequest();
   }
 
+  /** Ask a selected peer for known keys and track the expected response. */
   private performKeyRequest(
     peerSelected?: NetworkPeerIf,
     mode?: KeyRequestMode,
@@ -1033,8 +1066,9 @@ export class RequestScheduler implements Shuttable {
     }
   }
 
-    // NOTE: must use arrow syntax to have this event handler pre-bound;
-    //  otherwise, event subscription will not properly cancel on close
+  /** Fulfill matching requests when a Cube becomes available locally.
+   * Keep this as an arrow property so its event listener can be removed on shutdown.
+   */
   private cubeAddedHandler: (cubeInfo: CubeInfo) => void = cubeInfo => {
     // do not accept any calls if this scheduler has already been shut down
     if (this._shutdown) return;

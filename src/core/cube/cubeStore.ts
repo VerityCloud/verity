@@ -388,7 +388,7 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
     return waiters.wait(signal);
   }
 
-  /** Read the current value without registering interest in future additions. */
+  /** Read the current CubeInfo once without waiting for future additions. */
   private async readCubeInfo(keyInput: CubeKey | string, noLogErr: boolean): Promise<CubeInfo> {
     // input normalisation
     const key = keyVariants(keyInput);

@@ -379,7 +379,9 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
    *   never resolve!
    **/
   get fullyParsed(): Promise<Identity> { return this._fullyParsed }
+  /** Resolve the testing promise after every required reference is parsed. */
   private fullyParsedPromiseResolve: (identity: Identity) => void;
+  /** Testing promise for completion of the required reference graph. */
   private _fullyParsed: Promise<Identity> = new Promise<Identity>( resolve => {
     this.fullyParsedPromiseResolve = resolve;
   });
@@ -391,7 +393,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   /** Prevent duplicate resolution when multiple background branches finish. */
   private fullyParsedResolved: boolean = false;
 
-  /** Finish root parsing and resolve full parsing if no references remain. */
+  /** Mark root parsing complete and resolve full parsing if no references remain. */
   private finishInitialParse(): void {
     this.initialParseComplete = true;
     this.resolveFullyParsedIfReady();
@@ -1377,7 +1379,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     }
   }
 
-  /** Follow one referenced Cube while this Identity still needs it. */
+  /** Follow one referenced Cube until it is parsed or this Identity stops needing it. */
   private retrieveExtensionCube(
       keyString: string,
       pendingRetrievals: Map<string, AbortController>,
@@ -1635,7 +1637,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     }
   }
 
-  /** Notify listeners once each requested post representation is available. */
+  /** Emit a post only after its full Veritum arrives, until removal or shutdown. */
   private emitPostAdded(key: CubeKey): Promise<void> {
     // normalise input
     const keyString: string = keyVariants(key).keyString;

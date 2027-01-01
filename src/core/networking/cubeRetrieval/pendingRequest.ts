@@ -114,10 +114,13 @@ export class CubeRequest extends PendingRequest<CubeInfo, CubeRequestSupplementa
 export class ScheduledCubeRequest extends CubeRequest {
   /** All active callers for this key and peer selection. */
   readonly waiters: CubeWaiters;
-  /** Attempt history and next eligible time, expressed as Unix seconds. */
+  /** Number of wire attempts made for this key. */
   attempts: number = 0;
+  /** Unix time in seconds when the first attempt failed. */
   firstFailureAt?: number;
+  /** Unix time in seconds when the latest wire attempt began. */
   lastAttemptAt: number = 0;
+  /** Earliest Unix time in seconds for the next attempt. */
   eligibleAt: number = 0;
 
   /** The wire request has no overall deadline of its own. */

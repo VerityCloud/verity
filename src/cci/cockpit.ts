@@ -227,7 +227,7 @@ export class Cockpit implements VeritumRetrievalInterface {
   }
 
 
-  // Pass-through method to implement CubeRetrievalInterface
+  /** Retrieve CubeInfo through this Cockpit's VeritumRetriever. */
   getCubeInfo(keyInput: CubeKey | string, options?: CubeRequestOptions): Promise<CubeInfo> {
     return this.node.veritumRetriever.getCubeInfo(keyInput, options);
   }

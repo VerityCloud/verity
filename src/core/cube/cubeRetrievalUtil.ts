@@ -26,7 +26,7 @@ export function combineAbortSignals(signals: readonly AbortSignal[]): AbortSigna
   return controller.signal;
 }
 
-/** A single shutdown hook can govern many independent retrievals. */
+/** An abort signal or promise whose settlement ends a retrieval caller's wait. */
 export type RetrievalLifetime = AbortSignal | Promise<unknown>;
 
 /** Attach only one reaction to a long-lived shutdown promise, even after many successes. */
@@ -80,7 +80,7 @@ export class CubeWaiters {
   /** Release the underlying request as soon as the last caller leaves. */
   constructor(private readonly onEmpty: () => void) {}
 
-  /** An explicit lifetime replaces the caller's ordinary overall deadline. */
+  /** Wait for delivery until the caller's signal aborts or finite timeout expires. */
   wait(signal?: AbortSignal, timeout?: number): Promise<CubeInfo> {
     return new Promise<CubeInfo>((resolve): void => {
       let timer: ReturnType<typeof setTimeout>;
