@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CubeWaiters, retrySignal } from '../../../src/core/cube/cubeRetrievalUtil';
+import { CubeWaiters, RetrievalLifetimeRegistry } from '../../../src/core/cube/cubeRetrievalUtil';
 import { CubeInfo } from '../../../src/core/cube/cubeInfo';
 import { CubeStore } from '../../../src/core/cube/cubeStore';
 import { CoreCube } from '../../../src/core/cube/coreCube';
@@ -68,12 +68,13 @@ describe('retrieval lifetime helpers', () => {
    * it repeatedly must not attach a new signal for each completed request.
    */
   it.each(['resolve', 'reject'])('reuses and cancels a %s shutdown promise', async (outcome: string): Promise<void> => {
+    const lifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
     let finish: (value?: unknown) => void;
     const lifetime: Promise<unknown> = new Promise((resolve, reject): void => {
       finish = outcome === 'resolve' ? resolve : reject;
     });
-    const first: AbortSignal = retrySignal(lifetime);
-    const second: AbortSignal = retrySignal(lifetime);
+    const first: AbortSignal = lifetimes.signalFor(lifetime);
+    const second: AbortSignal = lifetimes.signalFor(lifetime);
     expect(second).toBe(first);
     expect(first.aborted).toBe(false);
 
