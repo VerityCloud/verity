@@ -32,6 +32,57 @@ describe('retrieval lifetime', () => {
   afterEach(async () => { if (!node.cubeStore.shuttingDown) await node.shutdown(); });
 
   /**
+   * An application passes its owner object directly to each retrieval layer.
+   * Once the owner is collected, every waiting read must end; retaining the
+   * original options across an await would keep all those reads alive.
+   */
+  it.runIf(global.gc).each(['local', 'network', 'veritum', 'identity', 'continuation'])('releases a direct owner for %s retrieval', async (path: string) => {
+    const identityStore: IdentityStore = new IdentityStore(node.cubeRetriever);
+    // Let the owner's creating stack return before asking the runtime to collect it.
+    const start = (): { signal: AbortSignal; reads: Promise<unknown>[] } => {
+      const owner: object = {};
+      const signal: AbortSignal = node.cubeStore.retrievalLifetimes.signalFor(owner);
+      const read: Promise<unknown> = path === 'identity'
+        ? identityStore.retrieveIdentity(missing, { retryUntil: owner })
+        : path === 'continuation'
+          ? node.veritumRetriever.getContinuationChunks(missing, { retryUntil: owner }).next().then((result): unknown => result.value === false ? undefined : result.value)
+        : path === 'local'
+        ? node.cubeStore.getCube(missing, { retryUntil: owner })
+        : path === 'network' ? node.cubeRetriever.getCube(missing, { retryUntil: owner })
+          : cockpit.getVeritum(missing, { retryUntil: owner });
+      return { signal, reads: [read] };
+    };
+    const { signal, reads } = start();
+
+    // Wait for actual collection rather than assuming when the runtime collects.
+    await vi.waitFor((): void => {
+      global.gc();
+      expect(signal.aborted).toBe(true);
+    }, { timeout: 5000 });
+    await expect(Promise.all(reads)).resolves.toEqual([undefined]);
+    await identityStore.shutdown();
+  }, 10000);
+
+  /**
+   * An active application passes itself as the owner of a missing Cube read.
+   * The read must stay active and return the Cube when it is added later;
+   * treating an ordinary object as an already-ended lifetime would lose it.
+   */
+  it('delivers a Cube while its direct owner remains active', async () => {
+    const owner: object = {};
+    const cube: Cube = Cube.Create({ ...testCciOptions, family: cciFamily,
+      fields: [VerityField.Payload('direct owner')] });
+    const key: CubeKey = await cube.getKey();
+
+    // Start the read before storing the Cube so delivery must wake a waiter.
+    const pending: Promise<Cube> = node.cubeRetriever.getCube(key, { retryUntil: owner });
+    await vi.waitFor((): void => expect(scheduler.cubeAlreadyRequested(key)).toBe(true));
+    await node.cubeStore.addCube(cube);
+    expect(await (await pending).getKey()).toEqual(key);
+    expect(node.cubeStore.retrievalLifetimes.signalFor(owner).aborted).toBe(false);
+  });
+
+  /**
    * A module uses one shutdown promise for local and network reads through the
    * same node. Those layers must share its conversion and all stop when it
    * settles; separate registries would add a permanent reaction per layer.
