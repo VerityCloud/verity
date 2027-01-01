@@ -97,6 +97,8 @@ export class IdentityStore implements Shuttable {
       keyInput: CubeKey|string,
       options: IdentityOptions & CubeRequestOptions = {},
   ): Promise<Identity> {
+    // Keep sharing this store through the caller's options as before.
+    options.identityStore = this;
     // Drop the owner reference before the lookup can wait for the network.
     if (options.retryUntil && this.cubeStore) options = { ...options, retryUntil: this.cubeStore.retrievalLifetimes.signalFor(options.retryUntil) };
     return this.retrieveIdentityInternal(keyInput, options);
