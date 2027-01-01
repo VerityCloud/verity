@@ -909,6 +909,7 @@ export class RequestScheduler implements Shuttable {
   /** Batch eligible requests by their age and attempt history. */
   private performCubeRequest(peerSelected?: NetworkPeerIf): void {
     if (this._shutdown) return;
+    // Keep direct notification work in the scheduling loop until each request settles.
     let notificationsPending: boolean = false;
     for (const req of this.requestedNotifications.values()) {
       if (!req.settled) {
@@ -925,7 +926,7 @@ export class RequestScheduler implements Shuttable {
     // alive while offline even if no connection event wakes us up.
     if (!peerSelected && peers.length) peerSelected = this.options.requestStrategy.select(peers);
     if (!peerSelected) {
-      // Do not wake repeatedly for retries whose forced delay has not elapsed.
+      // When offline, wait for the next retry deadline unless notifications need an earlier check.
       const now: number = Date.now() / 1000;
       let next: number = Infinity;
       for (const req of this.queued) {
@@ -941,15 +942,21 @@ export class RequestScheduler implements Shuttable {
     const now: number = Date.now() / 1000;
     const batches: Map<NetworkPeerIf, ScheduledCubeRequest[]> = new Map();
 
-    // Rank every eligible request by the same score. Stable sorting preserves
-    // queue order for equal scores, including across attempts.
-    const candidates: ScheduledCubeRequest[] = [...this.queued]
-      .filter((req: ScheduledCubeRequest): boolean =>
-        req.eligibleAt <= now && (req.requestFrom ?? peerSelected).online)
-      .sort((a: ScheduledCubeRequest, b: ScheduledCubeRequest): number =>
-        (a.lastAttemptAt + a.attempts * this.options.retryPriorityPenalty) -
-        (b.lastAttemptAt + b.attempts * this.options.retryPriorityPenalty));
-    for (const req of candidates.slice(0, capacity)) {
+    // Build only the sortable eligible-request list while walking the queue once.
+    const candidates: ScheduledCubeRequest[] = [];
+    for (const req of this.queued) {
+      if (req.eligibleAt <= now && (req.requestFrom ?? peerSelected).online) candidates.push(req);
+    }
+    // Stable sorting preserves queue order for equal scores, including across attempts.
+    candidates.sort((a: ScheduledCubeRequest, b: ScheduledCubeRequest): number =>
+      (a.lastAttemptAt + a.attempts * this.options.retryPriorityPenalty) -
+      (b.lastAttemptAt + b.attempts * this.options.retryPriorityPenalty));
+
+    // Send only the highest-priority requests that fit in one message.
+    let sent: number = 0;
+    for (const req of candidates) {
+      if (sent >= capacity) break;
+      sent += 1;
       const peer: NetworkPeerIf = req.requestFrom ?? peerSelected;
       if (!batches.has(peer)) batches.set(peer, []);
       batches.get(peer).push(req);
@@ -957,19 +964,23 @@ export class RequestScheduler implements Shuttable {
     }
     for (const [peer, requests] of batches) this.sendBatch(peer, requests);
 
-    // Wake when the next eligible work is due, or drain overflow promptly.
-    const waiting: ScheduledCubeRequest[] = [...this.queued]
-      .filter((req: ScheduledCubeRequest): boolean => (req.requestFrom ?? peerSelected).online);
-    if (waiting.length) {
-      const next: number = waiting.reduce((earliest: number, req: ScheduledCubeRequest): number =>
-        Math.min(earliest, req.eligibleAt), Infinity);
-      this.scheduleCubeRequest(next <= now ? this.options.interactiveRequestDelay : (next - now) * 1000);
+    // Track online and overall retry deadlines together so the remaining queue is scanned once.
+    let onlineWaiting: boolean = false;
+    let nextOnline: number = Infinity;
+    let nextQueued: number = Infinity;
+    for (const req of this.queued) {
+      nextQueued = Math.min(nextQueued, req.eligibleAt);
+      if ((req.requestFrom ?? peerSelected).online) {
+        onlineWaiting = true;
+        nextOnline = Math.min(nextOnline, req.eligibleAt);
+      }
+    }
+    if (onlineWaiting) {
+      this.scheduleCubeRequest(nextOnline <= now ? this.options.interactiveRequestDelay : (nextOnline - now) * 1000);
     } else if (this.queued.size) {
       // Directed requests can remain queued for an offline peer. Respect a
       // future retry deadline before polling for that peer again.
-      const next: number = [...this.queued].reduce(
-        (earliest: number, req: ScheduledCubeRequest): number => Math.min(earliest, req.eligibleAt), Infinity);
-      this.scheduleCubeRequest(next > now ? (next - now) * 1000 : undefined);
+      this.scheduleCubeRequest(nextQueued > now ? (nextQueued - now) * 1000 : undefined);
     }
 
     // Request notification keys in their existing mode, sharing the peer
