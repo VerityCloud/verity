@@ -2,12 +2,13 @@ import type { CubeKey } from "../../core/cube/coreCube.definitions";
 import type { CubeRetrievalInterface } from "../../core/cube/cubeRetrieval.definitions";
 import type { Shuttable } from "../../core/helpers/coreInterfaces";
 import type { Cube } from "../cube/cube";
+import type { CubeStore } from "../../core/cube/cubeStore";
 
 import type { IdentityOptions } from "./identity.definitions";
 import type { CubeRequestOptions } from "../../core/networking/cubeRetrieval/requestScheduler";
 
 import { CancellableTask } from "../../core/helpers/promises";
-import { combineAbortSignals, retrySignal } from "../../core/cube/cubeRetrievalUtil";
+import { combineAbortSignals } from "../../core/cube/cubeRetrievalUtil";
 import { keyVariants } from "../../core/cube/keyUtil";
 import { logger } from "../../core/logger";
 
@@ -26,6 +27,9 @@ export class IdentityStore implements Shuttable {
   constructor(cubeRetriever: CubeRetrievalInterface<any>) {
     this.cubeRetriever = cubeRetriever;
   }
+
+  /** The store used to retrieve Identities, when a retriever was supplied. */
+  get cubeStore(): CubeStore { return this.cubeRetriever?.cubeStore; }
 
   /**
    *
@@ -107,9 +111,9 @@ export class IdentityStore implements Shuttable {
       // A caller lifetime can shorten that wait, and an explicit timeout stays
       // effective when no retryUntil was supplied.
       const retrievalSignals: AbortSignal[] = [];
-      const storeLifetime: AbortSignal | undefined = retrySignal(this.shutdownPromise);
+      const storeLifetime: AbortSignal | undefined = this.cubeRetriever.cubeStore.retrievalLifetimes.signalFor(this.shutdownPromise);
       if (storeLifetime) retrievalSignals.push(storeLifetime);
-      const callerLifetime: AbortSignal | undefined = retrySignal(options.retryUntil);
+      const callerLifetime: AbortSignal | undefined = this.cubeRetriever.cubeStore.retrievalLifetimes.signalFor(options.retryUntil);
       if (callerLifetime) retrievalSignals.push(callerLifetime);
       else if (options.timeout !== undefined && options.timeout > 0) {
         retrievalSignals.push(AbortSignal.timeout(options.timeout));

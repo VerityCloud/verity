@@ -5,6 +5,7 @@ import { FieldType } from "../../src/cci/cube/cube.definitions";
 import { RelationshipType } from "../../src/cci/cube/relationship";
 import { VerityField } from "../../src/cci/cube/verityField";
 import { Identity } from "../../src/cci/identity/identity";
+import { IdentityStore } from "../../src/cci/identity/identityStore";
 import { Veritum } from "../../src/cci/veritum/veritum";
 import { VeritumRetriever } from "../../src/cci/veritum/veritumRetriever";
 import { VerityNode } from "../../src/cci/verityNode";
@@ -29,6 +30,48 @@ describe('retrieval lifetime', () => {
   });
 
   afterEach(async () => { if (!node.cubeStore.shuttingDown) await node.shutdown(); });
+
+  /**
+   * A module uses one shutdown promise for local and network reads through the
+   * same node. Those layers must share its conversion and all stop when it
+   * settles; separate registries would add a permanent reaction per layer.
+   */
+  it('shares a shutdown promise across local and network retrievals', async () => {
+    let close: () => void;
+    const lifetime: Promise<void> = new Promise((resolve): void => { close = resolve; });
+    const reactions = vi.spyOn(lifetime, 'then');
+
+    // Request different missing keys through the store, retriever and scheduler.
+    const local: Promise<CubeInfo> = node.cubeStore.getCubeInfo(missing, { retryUntil: lifetime });
+    const network: Promise<CubeInfo> = node.cubeRetriever.getCubeInfo(Buffer.alloc(32, 8) as CubeKey, { retryUntil: lifetime });
+    const scheduled: Promise<CubeInfo> = scheduler.requestCube(Buffer.alloc(32, 9) as CubeKey, { retryUntil: lifetime });
+    await vi.waitFor((): void => expect(scheduler.cubeAlreadyRequested(Buffer.alloc(32, 8) as CubeKey)).toBe(true));
+    expect(reactions).toHaveBeenCalledTimes(1);
+
+    // Ending the shared lifetime releases all three independent readers.
+    close();
+    await expect(Promise.all([local, network, scheduled])).resolves.toEqual([undefined, undefined, undefined]);
+    reactions.mockRestore();
+  });
+
+  /**
+   * An Identity without its own retriever uses a supplied IdentityStore to
+   * resolve a subscription already known to that store. Its lifetime must use
+   * the IdentityStore's CubeStore, or subscription lookup would fail.
+   */
+  it('uses the IdentityStore registry when it has no retriever of its own', async () => {
+    const identityStore: IdentityStore = new IdentityStore(node.cubeRetriever);
+    const reader: Identity = new Identity(undefined, Buffer.alloc(32, 71), { ...testCciOptions, identityStore });
+    const author: Identity = new Identity(node.cubeRetriever, Buffer.alloc(32, 72), { ...testCciOptions, identityStore });
+
+    // The subscribed Identity is already known, so no network lookup is needed.
+    reader.addPublicSubscription(author.key);
+    const subscriptions: Identity[] = [];
+    for await (const subscription of reader.getPublicSubscriptionIdentities()) subscriptions.push(subscription);
+    expect(subscriptions).toEqual([author]);
+
+    await Promise.all([reader.shutdown(), author.shutdown(), identityStore.shutdown()]);
+  });
 
   /**
    * A listener learns a post key while the post is missing. Once its Cube

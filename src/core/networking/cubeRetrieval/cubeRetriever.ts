@@ -1,4 +1,3 @@
-import { retrySignal } from "../../cube/cubeRetrievalUtil";
 import type { CubeInfo } from "../../cube/cubeInfo";
 import type { CubeStore } from "../../cube/cubeStore";
 import type { CoreCube } from "../../cube/coreCube";
@@ -52,7 +51,7 @@ export class CubeRetriever implements CubeRetrievalInterface<CubeRequestOptions>
       keyInput: CubeKey | string,
       options: CubeRequestOptions = undefined,  // undefined = will use RequestScheduler's default
   ): Promise<CubeInfo> {
-    const signal: AbortSignal = retrySignal(options?.retryUntil);
+    const signal: AbortSignal = this.cubeStore.retrievalLifetimes.signalFor(options?.retryUntil);
     if (signal?.aborted) return undefined;
 
     // Prefer the local copy. Check cancellation again after the asynchronous

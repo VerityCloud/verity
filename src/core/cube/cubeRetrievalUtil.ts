@@ -29,47 +29,49 @@ export function combineAbortSignals(signals: readonly AbortSignal[]): AbortSigna
 /** A single shutdown hook can govern many independent retrievals. */
 export type RetrievalLifetime = AbortSignal | Promise<unknown>;
 
-/** Attach only one reaction to a long-lived shutdown promise, even after many successes. */
-const shutdownSignals: WeakMap<Promise<unknown>, AbortSignal> = new WeakMap();
+/** Owns cached signals shared by the retrieval services using a CubeStore. */
+export class RetrievalLifetimeRegistry {
+  /** Reuse one cancellation signal for each long-lived shutdown promise. */
+  private readonly shutdownSignals: WeakMap<Promise<unknown>, AbortSignal> = new WeakMap();
 
-/** Convert both forms of shutdown to a detachable cancellation listener. */
-export function retrySignal(until?: RetrievalLifetime): AbortSignal | undefined {
-  if (!until || 'aborted' in until) return until as AbortSignal | undefined;
+  /** Reuse one best-effort signal per owner without retaining the owner. */
+  private readonly ownerSignals: WeakMap<object, AbortSignal> = new WeakMap();
 
-  // Reuse a single abort signal for each shutdown promise. Modules can pass
-  // the same promise to many retrievals without adding duplicate handlers.
-  let signal: AbortSignal = shutdownSignals.get(until);
-  if (!signal) {
-    const controller: AbortController = new AbortController();
-    const stop = (): void => controller.abort();
-    until.then(stop, stop);
-    signal = controller.signal;
-    shutdownSignals.set(until, signal);
+  /** Keep finalization callbacks alive for as long as this registry is used. */
+  private readonly collected: FinalizationRegistry<AbortController> =
+    new FinalizationRegistry((controller: AbortController): void => controller.abort());
+
+  /** Convert either supported lifetime form into a reusable cancellation signal. */
+  signalFor(until?: RetrievalLifetime): AbortSignal | undefined {
+    if (!until || 'aborted' in until) return until as AbortSignal | undefined;
+
+    // Modules can pass one shutdown promise to many retrievals without adding
+    // another permanent reaction for every completed request.
+    let signal: AbortSignal = this.shutdownSignals.get(until);
+    if (!signal) {
+      const controller: AbortController = new AbortController();
+      const stop = (): void => controller.abort();
+      until.then(stop, stop);
+      signal = controller.signal;
+      this.shutdownSignals.set(until, signal);
+    }
+    return signal;
   }
-  return signal;
-}
 
-/** One signal per owner. The registry must never hold a strong reference to the owner. */
-const ownerSignals: WeakMap<object, AbortSignal> = new WeakMap();
-const collected: FinalizationRegistry<AbortController> =
-  new FinalizationRegistry((controller: AbortController): void => controller.abort());
-
-/**
- * Best-effort lifetime for callers without a shutdown hook. Keep the owner
- * out of pending callbacks or it cannot be collected. Prefer explicit shutdown.
- */
-export function untilCollected(owner: object): AbortSignal {
-
-  // The weak map lets an owner reuse its signal without keeping that owner
-  // alive; the finalizer holds only the controller needed to cancel the work.
-  let signal: AbortSignal = ownerSignals.get(owner);
-  if (!signal) {
-    const controller: AbortController = new AbortController();
-    collected.register(owner, controller);
-    signal = controller.signal;
-    ownerSignals.set(owner, signal);
+  /**
+   * Best-effort lifetime for a caller without an explicit shutdown hook.
+   * The registry must outlive the owner so its finalization callback remains active.
+   */
+  untilCollected(owner: object): AbortSignal {
+    let signal: AbortSignal = this.ownerSignals.get(owner);
+    if (!signal) {
+      const controller: AbortController = new AbortController();
+      this.collected.register(owner, controller);
+      signal = controller.signal;
+      this.ownerSignals.set(owner, signal);
+    }
+    return signal;
   }
-  return signal;
 }
 
 /** Independent callers waiting for the same Cube, locally or over the network. */
