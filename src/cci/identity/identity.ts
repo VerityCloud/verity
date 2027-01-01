@@ -1637,7 +1637,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     }
   }
 
-  /** Emit a post only after its full Veritum arrives, until removal or shutdown. */
+  /** Notify listeners once each requested post representation is available. */
   private emitPostAdded(key: CubeKey): Promise<void> {
     // normalise input
     const keyString: string = keyVariants(key).keyString;

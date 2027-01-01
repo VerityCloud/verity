@@ -68,7 +68,7 @@ export class VeritumRetriever
    **/
   private readonly abortOnShutdown: AbortController = new AbortController();
 
-  /** Bind a persistent caller lifetime to this retriever's shutdown lifetime. */
+  /** Merge defaults into passed options objects */
   private amendDefaultOptions<T extends CubeRequestOptions>(options: T): T {
     // all this currently applies to is managing scoped retries
     if (!options?.retryUntil) return options;
@@ -85,10 +85,8 @@ export class VeritumRetriever
   ) {
   }
 
-  /** Local store used by the underlying Cube retriever. */
   get cubeStore(): CubeStore { return this.cubeRetriever.cubeStore }
 
-  /** Retrieve CubeInfo while respecting this retriever's shutdown lifetime. */
   getCubeInfo(keyInput: CubeKey | string, options?: GetCubeOptionsT): Promise<CubeInfo> {
     return this.cubeRetriever.getCubeInfo(keyInput, this.amendDefaultOptions(options));
   }
