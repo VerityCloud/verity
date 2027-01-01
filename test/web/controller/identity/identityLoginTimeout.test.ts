@@ -53,6 +53,8 @@ describe('IdentityController login retrieval wait', () => {
     await context.identityController.ready;
     await context.node.readyPromise;
     try {
+      // Assert the default at the controller boundary, where applications
+      // consume it, as well as at its configuration source.
       expect(IDENTITY_LOGIN_RETRIEVAL_WAIT).toBe(1);
       expect(context.identityController.options.identityLoginRetrievalWait).toBe(1);
     } finally {

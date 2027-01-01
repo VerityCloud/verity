@@ -414,6 +414,8 @@ describe('IdentityStore.findAuthor()', () => {
      * the returned task must abort that root wait and settle the task as undefined.
      */
     it('cancels a pending author retrieval when its task is cancelled', async (): Promise<void> => {
+      // Supply an author hint without storing its root, so findAuthor must
+      // start a persistent lookup before the task is cancelled.
       const missingAuthor: Identity = new Identity(
         undefined,
         Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 94),
@@ -427,6 +429,7 @@ describe('IdentityStore.findAuthor()', () => {
       const task: CancellableTask<Identity> = identityStore.findAuthor(missingAuthorNotification);
       task.cancel();
 
+      // The caller-facing task settles without waiting for the absent root.
       await expect(task.promise).resolves.toBeUndefined();
       await missingAuthor.shutdown();
     });

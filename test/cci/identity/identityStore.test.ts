@@ -89,6 +89,8 @@ describe('IdentityStore', () => {
      * Ignoring the timeout would leave a deliberately bounded lookup pending.
      */
     it('returns undefined after an explicitly supplied retrieval timeout', async () => {
+      // The key has no root in the store, so only the explicit deadline can
+      // finish this otherwise persistent Identity lookup.
       expect(await identityStore.retrieveIdentity(
         Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 404) as CubeKey,
         { timeout: 10 },
@@ -102,10 +104,13 @@ describe('IdentityStore', () => {
      * returning on the first miss would force the application to retry manually.
      */
     it('keeps waiting for a missing root until it is stored', async (): Promise<void> => {
+      // Construct a source Identity outside the lookup store so the request
+      // cannot be satisfied by its in-memory Identity cache.
       const sourceIdentity: Identity = new Identity(cubeStore, Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 91), idTestOptions);
       expect(await cubeStore.hasCube(sourceIdentity.key)).toBe(false);
 
       const retrieval: Promise<Identity> = identityStore.retrieveIdentity(sourceIdentity.key);
+      // Store the root after the caller has started waiting for it.
       await sourceIdentity.store();
 
       const retrieved: Identity = await retrieval;
@@ -121,6 +126,7 @@ describe('IdentityStore', () => {
      * with undefined rather than keeping work alive after the store is closed.
      */
     it('cancels a missing root lookup when the IdentityStore shuts down', async (): Promise<void> => {
+      // Close storage while the missing-root lookup is still outstanding.
       const missingKey: CubeKey = Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 92) as CubeKey;
       const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missingKey);
 
@@ -135,6 +141,7 @@ describe('IdentityStore', () => {
      * so one cancelled screen does not keep retrying or close shared storage.
      */
     it('honours a caller cancellation signal while the store remains open', async (): Promise<void> => {
+      // Only this caller's signal ends; the shared IdentityStore remains usable.
       const missingKey: CubeKey = Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 93) as CubeKey;
       const caller: AbortController = new AbortController();
       const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missingKey, {
