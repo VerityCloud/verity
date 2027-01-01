@@ -194,7 +194,9 @@ describe('Identity: end-to-end tests', () => {
 
       // verify all indirect subscriptions are correctly recognized as within
       // this user's web of trust
-      // Wait for each retrieved Identity's extension Cubes before taking the snapshot.
+      // A retrieved root can be ready before its recommendation indices.
+      // Wait for each followed Identity's full graph before comparing the
+      // snapshot against the complete expected web of subscriptions.
       for (const key of testSubs) {
         const subscription: Identity = await restored.getPublicSubscriptionIdentity(key);
         if (subscription) await subscription.fullyParsed;

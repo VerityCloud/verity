@@ -46,7 +46,8 @@ it('recovers the rest of the post list after a missing post becomes available', 
     author.addPost(key);
     await author.store();
 
-    // Neither node performs full-node sync. The UI must explicitly ask for each Cube.
+    // Neither node performs full-node sync. Log in through the UI so the
+    // reader must explicitly request the advertised post over loopback.
     const peer: NetworkPeerIf = ui.node.networkManager.connect(new Peer(new WebSocketAddress('127.0.0.1', 18267)));
     await peer.onlinePromise;
     document.querySelector<HTMLElement>('.verityIdentityLoginLink').click();
@@ -67,11 +68,14 @@ it('recovers the rest of the post list after a missing post becomes available', 
     await Promise.resolve();
     expect(fullyParsed).toBe(false);
     expect(ui.identity.hasPost(olderKey)).toBe(false);
+    // Publish the missing middle post only after the reader has timed out at
+    // least once; its embedded reference reveals the older post's key.
     await remote.cubeStore.addCube(missing);
     await vi.waitFor((): void => { expect(ui.identity?.key).toEqual(author.key); }, { timeout: 3000 });
     await ui.identity.fullyParsed;
     await vi.waitFor((): void => { expect(ui.identity.hasPost(olderKey)).toBe(true); }, { timeout: 3000 });
     expect(ui.identity.getPostCount()).toBe(2);
+    // The successful retry must leave no stale request for the middle post.
     expect(ui.node.networkManager.scheduler.cubeAlreadyRequested(key, false)).toBe(false);
   } finally {
     await ui.identity?.shutdown();

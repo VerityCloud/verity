@@ -227,6 +227,8 @@ describe('Identity: CubeInfo generators', () => {
        */
       it('waits for unavailable subscriptions to become available', async () => {
         const delayedMasterKey: Buffer = Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 1337);
+        // Keep this Identity out of the reader's IdentityStore until the
+        // generator has yielded the other, locally available subscription.
         const delayedSubscription: Identity = new Identity(cubeStore, delayedMasterKey, {
           ...idTestOptions, identityStore: undefined,
         });

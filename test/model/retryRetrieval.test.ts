@@ -21,6 +21,8 @@ describe('retrieval lifetime', () => {
   const missing: CubeKey = Buffer.alloc(32, 7) as CubeKey;
 
   beforeEach(async () => {
+    // Keep network scheduling enabled even when delivery is performed through
+    // local storage, so leaked requests can be detected after each scenario.
     node = await VerityNode.Create({
       ...testCciOptions, autoConnect: false, lightNode: true, requestTimeout: 20,
     });
@@ -36,6 +38,8 @@ describe('retrieval lifetime', () => {
    * Removing another missing post must prevent a later notification.
    */
   it('emits a late post and cancels notification for a removed post', async () => {
+    // Create two absent posts so the listener distinguishes an eventual
+    // delivery from a post whose interest is cancelled before arrival.
     const identity: Identity = await Identity.Create(cockpit, 'events', 'test',
       { ...testCciOptions, subscribeRemoteChanges: false });
     const post: Cube = Cube.Create({ ...testCciOptions, family: cciFamily,
@@ -53,6 +57,8 @@ describe('retrieval lifetime', () => {
     await expect(cockpit.getCubeInfo(key)).resolves.toBeUndefined();
     expect(received).toHaveLength(0);
     identity.removePost(removedKey);
+    // Deliver the removed Cube first: a broad store listener would otherwise
+    // emit it even though the Identity no longer advertises that post.
     await node.cubeStore.addCube(removed);
     await node.cubeStore.addCube(post);
     await vi.waitFor((): void => { expect(received).toHaveLength(1); });
@@ -64,6 +70,8 @@ describe('retrieval lifetime', () => {
    * receive an incomplete Veritum; the event arrives once the missing chunk does.
    */
   it('emits a post only after its missing continuation arrives', async () => {
+    // Compile a real multi-Cube Veritum to make the event's full-record
+    // guarantee observable through its reconstructed payload.
     const identity: Identity = await Identity.Create(cockpit, 'chunks', 'test',
       { ...testCciOptions, subscribeRemoteChanges: false });
     const record: Veritum = new Veritum({ ...testCciOptions, family: cciFamily,
@@ -92,6 +100,8 @@ describe('retrieval lifetime', () => {
    * a truncated record instead of eventually returning the original payload.
    */
   it('keeps the root and continuation alive across ordinary deadlines', async () => {
+    // Start the persistent read before either chunk exists. Its short timeout
+    // option must be superseded by the caller's explicit lifetime.
     const record: Veritum = new Veritum({ ...testCciOptions, family: cciFamily,
       fields: [VerityField.Payload(tooLong)] });
     await record.compile();
@@ -105,6 +115,8 @@ describe('retrieval lifetime', () => {
     await expect(cockpit.getCubeInfo(key)).resolves.toBeUndefined();
     expect(scheduler.cubeAlreadyRequested(key)).toBe(true);
     await node.cubeStore.addCube(root);
+    // A finite read of the tail should expire independently while the
+    // persistent chain continues waiting for it.
     await expect(cockpit.getCube(tailKey)).resolves.toBeUndefined();
     expect(scheduler.cubeAlreadyRequested(key)).toBe(false);
     expect(scheduler.cubeAlreadyRequested(tailKey)).toBe(true);
@@ -123,6 +135,8 @@ describe('retrieval lifetime', () => {
    * a successful Veritum. An unrelated reader on the same node remains active.
    */
   it.each(['caller', 'retriever'])('releases all siblings on %s shutdown', async (who: string) => {
+    // Two missing links create speculative sibling requests; an independent
+    // reader for one link shows whether shutdown cancels only this chain.
     const other: CubeKey = Buffer.alloc(32, 8) as CubeKey;
     const root: Cube = Cube.Create({ ...testCciOptions, family: cciFamily, fields: [
       VerityField.Payload('prefix'),
@@ -140,6 +154,7 @@ describe('retrieval lifetime', () => {
     });
     if (who === 'caller') owner.abort();
     else await node.veritumRetriever.shutdown();
+    // The sibling requested by the unrelated reader must survive cleanup.
     await expect(result).resolves.toBeUndefined();
     expect(scheduler.cubeAlreadyRequested(missing)).toBe(false);
     expect(scheduler.cubeAlreadyRequested(other)).toBe(true);
@@ -154,6 +169,8 @@ describe('retrieval lifetime', () => {
    * lookup on store shutdown receive nothing and start no network traffic.
    */
   it('waits locally without polling or losing concurrent additions', async () => {
+    // Use the store interface directly so a successful wait cannot be
+    // explained by network retries.
     const store: CubeRetrievalInterface = node.cubeStore;
     const cube: Cube = Cube.Create({ ...testCciOptions, family: cciFamily,
       fields: [VerityField.Payload('available later')] });
@@ -163,11 +180,13 @@ describe('retrieval lifetime', () => {
     const first: Promise<CubeInfo> = store.getCubeInfo(key, { retryUntil: cancelled.signal });
     const second: Promise<Cube> = store.getCube<Cube>(key, { retryUntil: active.signal });
     cancelled.abort();
+    // The surviving caller must see the add after the other waiter leaves.
     await node.cubeStore.addCube(cube);
     await expect(first).resolves.toBeUndefined();
     expect(await (await second).getKey()).toEqual(key);
     expect(scheduler.cubeAlreadyRequested(key)).toBe(false);
     const waiting: Promise<Veritum> = cockpit.getVeritum(missing, { localOnly: true, retryUntil: active.signal });
+    // Local-only interest has no scheduler entry and ends with store shutdown.
     expect(scheduler.cubeAlreadyRequested(missing)).toBe(false);
     await node.shutdown();
     await expect(waiting).resolves.toBeUndefined();
@@ -179,6 +198,8 @@ describe('retrieval lifetime', () => {
    * the closed Identity and start following additional references.
    */
   it('stops recursive discovery when the Identity closes', async () => {
+    // The author root advertises a post which itself would advertise an older
+    // key; the reader must not follow that second link after it closes.
     const post: Cube = Cube.Create({ ...testCciOptions, family: cciFamily, fields: [
       VerityField.RelatesTo(RelationshipType.MYPOST, missing),
     ] });
@@ -197,6 +218,7 @@ describe('retrieval lifetime', () => {
     await Promise.resolve();
     expect(fullParseFinished).toBe(false);
     await reader.shutdown();
+    // Delivering the former post after shutdown must not restart discovery.
     await Promise.resolve();
     expect(fullParseFinished).toBe(false);
     expect(scheduler.cubeAlreadyRequested(key)).toBe(false);
@@ -214,6 +236,8 @@ describe('retrieval lifetime', () => {
    * can mistake an incomplete recommendation list for a fully restored Identity.
    */
   it('keeps fullyParsed pending until a missing subscription index arrives', async () => {
+    // Insert an index reference into the root while leaving its target absent,
+    // separating immediate root readiness from full graph completion.
     const followed: Identity = await Identity.Create(node.veritumRetriever, 'followed', 'test',
       { ...testCciOptions, subscribeRemoteChanges: false });
     const index: Cube = Cube.Create({ ...testCciOptions, family: cciFamily,
@@ -235,6 +259,7 @@ describe('retrieval lifetime', () => {
     expect(fullParseFinished).toBe(false);
 
     await node.cubeStore.addCube(index);
+    // Completion should now expose the index's recommendation exactly once.
     await reader.fullyParsed;
 
     expect(reader.getPublicSubscriptionCount()).toBe(1);
@@ -249,6 +274,8 @@ describe('retrieval lifetime', () => {
    * silently waiting for the default network request timeout.
    */
   it('returns local misses promptly without a retry lifetime', async () => {
+    // Test both a wholly missing root and an available root with a missing
+    // continuation; neither snapshot may wait for a network timeout.
     const retriever: VeritumRetriever = new VeritumRetriever(node.cubeStore);
     const root: Cube = Cube.Create({ ...testCciOptions, family: cciFamily, fields: [
       VerityField.Payload('prefix'), VerityField.RelatesTo(RelationshipType.CONTINUED_IN, missing),
@@ -270,6 +297,8 @@ describe('retrieval lifetime', () => {
    * while keeping interest in the incomplete ones until its lifetime ends.
    */
   it('continues past missing notification continuations', async () => {
+    // Put more incomplete roots in the local store than the finite-mode
+    // concurrency limit, followed by one complete root.
     const retriever: VeritumRetriever = new VeritumRetriever(node.cubeStore);
     const recipient: NotificationKey = Buffer.alloc(32, 91) as NotificationKey;
     const now: number = Math.floor(Date.now() / 1000) - 100;
@@ -288,6 +317,8 @@ describe('retrieval lifetime', () => {
     const lifetime: AbortController = new AbortController();
     const notifications = retriever.getNotifications(recipient, { retryUntil: lifetime.signal });
     try {
+      // The complete record must pass the pending earlier roots rather than
+      // being blocked behind their missing continuations.
       const first = await Promise.race([notifications.next(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('notification stalled')), 1500))]);
       expect(first.value.getFirstField(FieldType.PAYLOAD).valueString).toBe('complete');
     } finally {
@@ -302,6 +333,8 @@ describe('retrieval lifetime', () => {
    * Identity's background interest while leaving the Identity open.
    */
   it('cancels discovery for a removed post', async () => {
+    // Restore a second Identity from a root advertising the missing post;
+    // removing it should release only that reader's background request.
     const author: Identity = await Identity.Create(node.veritumRetriever, 'removal', 'test',
       { ...testCciOptions, subscribeRemoteChanges: false });
     author.addPost(missing);
@@ -315,6 +348,7 @@ describe('retrieval lifetime', () => {
     await Promise.resolve();
     expect(fullParseFinished).toBe(false);
     reader.removePost(missing);
+    // Full parsing may finish after removal without closing the Identity.
     await vi.waitFor((): void => { expect(scheduler.cubeAlreadyRequested(missing)).toBe(false); });
     await reader.fullyParsed;
     expect(fullParseFinished).toBe(true);
