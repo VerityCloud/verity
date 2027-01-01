@@ -7,7 +7,7 @@ import type { IdentityOptions } from "./identity.definitions";
 import type { CubeRequestOptions } from "../../core/networking/cubeRetrieval/requestScheduler";
 
 import { CancellableTask } from "../../core/helpers/promises";
-import { combineAbortSignals, retrySignal } from "../../core/cube/cubeRetrievalUtil";
+import { combineAbortSignals, RetrievalLifetimeRegistry } from "../../core/cube/cubeRetrievalUtil";
 import { keyVariants } from "../../core/cube/keyUtil";
 import { logger } from "../../core/logger";
 
@@ -18,6 +18,8 @@ import { validateIdentityRoot } from "./identityHelpers";
 import { verifyAuthorship } from "./identityUtil";
 
 export class IdentityStore implements Shuttable {
+  /** Reuse one shutdown signal across the store's root retrievals. */
+  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
   private identityMap: Map<string, Identity> = new Map();
   /** Retrievals waiting for another caller to add the same Identity. */
   private readonly pendingIdentityWaiters: Map<string, Set<(id: Identity | undefined) => void>> = new Map();
@@ -107,9 +109,9 @@ export class IdentityStore implements Shuttable {
       // A caller lifetime can shorten that wait, and an explicit timeout stays
       // effective when no retryUntil was supplied.
       const retrievalSignals: AbortSignal[] = [];
-      const storeLifetime: AbortSignal | undefined = retrySignal(this.shutdownPromise);
+      const storeLifetime: AbortSignal | undefined = this.retrievalLifetimes.signalFor(this.shutdownPromise);
       if (storeLifetime) retrievalSignals.push(storeLifetime);
-      const callerLifetime: AbortSignal | undefined = retrySignal(options.retryUntil);
+      const callerLifetime: AbortSignal | undefined = this.retrievalLifetimes.signalFor(options.retryUntil);
       if (callerLifetime) retrievalSignals.push(callerLifetime);
       else if (options.timeout !== undefined && options.timeout > 0) {
         retrievalSignals.push(AbortSignal.timeout(options.timeout));
