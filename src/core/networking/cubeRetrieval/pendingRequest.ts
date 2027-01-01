@@ -123,7 +123,6 @@ export class ScheduledCubeRequest extends CubeRequest {
   /** Earliest Unix time in seconds for the next attempt. */
   eligibleAt: number = 0;
 
-  /** The wire request has no overall deadline of its own. */
   constructor(key: CubeKey, readonly requestFrom: NetworkPeerIf | undefined, remove: () => void) {
     super(0, { key });
 

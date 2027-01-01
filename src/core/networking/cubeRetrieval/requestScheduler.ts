@@ -79,7 +79,6 @@ export function cubeRetryDelay(attempts: number, age: number, options: RequestSc
   return options.retryInitialDelay + (options.retryMaxDelay - options.retryInitialDelay) * fraction ** options.retryGrowthExponent;
 }
 
-/** Options controlling a network Cube request and its caller's lifetime. */
 export interface CubeRequestOptions extends CubeRetrievalOptions {
   /** Delay before the first scheduled attempt, in milliseconds. */
   scheduleIn?: number;
@@ -157,12 +156,11 @@ export class RequestScheduler implements Shuttable {
    **/
   private expectedKeyResponses: Map<NetworkPeerIf, ShortenableTimeout> = new Map();
 
-  /** Initialize scheduler defaults and listen for Cubes added to local storage. */
   constructor(
     readonly networkManager: NetworkManagerIf,
     readonly options: RequestSchedulerOptions = {},
   ){
-    // set options
+    // set default options
     options.lightNode ??= true;
     options.requestStrategy ??= new RandomStrategy();
     options.requestInterval ??= Settings.KEY_REQUEST_TIME;
