@@ -47,12 +47,20 @@ export class CubeRetriever implements CubeRetrievalInterface<CubeRequestOptions>
    * @param key - The key of the Cube to fetch
    * @param options - Any optional Cube request parameters
    */
-  async getCubeInfo(
+  getCubeInfo(
       keyInput: CubeKey | string,
       options: CubeRequestOptions = undefined,  // undefined = will use RequestScheduler's default
   ): Promise<CubeInfo> {
     const signal: AbortSignal = this.cubeStore.retrievalLifetimes.signalFor(options?.retryUntil);
-    if (signal?.aborted) return undefined;
+    if (signal?.aborted) return Promise.resolve(undefined);
+    // Keep only the cancellation signal while the asynchronous read is pending.
+    if (signal) options = { ...options, retryUntil: signal };
+
+    return this.retrieveCubeInfo(keyInput, options, signal);
+  }
+
+  /** Retrieve locally first, then wait for the scheduler when necessary. */
+  private async retrieveCubeInfo(keyInput: CubeKey | string, options: CubeRequestOptions, signal: AbortSignal): Promise<CubeInfo> {
 
     // Prefer the local copy. Check cancellation again after the asynchronous
     // store read so a closed caller does not launch a new network request.
@@ -79,12 +87,13 @@ export class CubeRetriever implements CubeRetrievalInterface<CubeRequestOptions>
    * @param key - The key of the Cube to fetch
    * @param options - Any optional Cube request parameters
    */
-  async getCube<cubeClass extends CoreCube>(
+  getCube<cubeClass extends CoreCube>(
       key: CubeKey | string,
       options: CubeRequestOptions = undefined,  // undefined = will use RequestScheduler's and CubeInfo's default
   ): Promise<cubeClass> {
-    const cubeInfo = await this.getCubeInfo(key, options);
-    return cubeInfo?.getCube<cubeClass>(options);
+    // Do not retain the owner while waiting for the CubeInfo.
+    if (options?.retryUntil) options = { ...options, retryUntil: this.cubeStore.retrievalLifetimes.signalFor(options.retryUntil) };
+    return this.getCubeInfo(key, options).then((cubeInfo: CubeInfo): cubeClass => cubeInfo?.getCube<cubeClass>(options));
   }
 
   /**

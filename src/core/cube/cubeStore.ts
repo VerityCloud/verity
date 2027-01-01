@@ -364,7 +364,7 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
    * Retrieve the stored CubeInfo. With retryUntil, wait for a future local add.
    * The boolean form is retained for internal calls that suppress read errors.
    */
-  async getCubeInfo(keyInput: CubeKey | string, options: CubeRetrievalOptions | boolean = false): Promise<CubeInfo> {
+  getCubeInfo(keyInput: CubeKey | string, options: CubeRetrievalOptions | boolean = false): Promise<CubeInfo> {
     // Keep ordinary reads on the existing one-shot path, including the legacy
     // boolean used by internal callers to suppress storage error logs.
     if (typeof options === 'boolean' || !options.retryUntil) {
@@ -375,7 +375,7 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
     // ended its interest in this key.
     const signal: AbortSignal = this.retrievalLifetimes.signalFor(options.retryUntil);
     const id: string = keyVariants(keyInput)?.keyString;
-    if (!id || this.shuttingDown || signal.aborted) return undefined;
+    if (!id || this.shuttingDown || signal.aborted) return Promise.resolve(undefined);
 
     // Share one local waiter list per key and register it before reading. An
     // add that races with the read will therefore wake this caller as well.
@@ -433,15 +433,15 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
    *        re-parsed. The CubeInfo is supposed to know which parser to use,
    *        but you can override it here if you want.
    */
-  async getCube<cubeClass extends CoreCube>(
+  getCube<cubeClass extends CoreCube>(
     key: CubeKey | string,
     options: CubeRetrievalOptions = {},
   ): Promise<cubeClass> {
+    // Do not retain the owner while waiting for the CubeInfo.
+    if (options.retryUntil) options = { ...options, retryUntil: this.retrievalLifetimes.signalFor(options.retryUntil) };
     // Keep CubeInfo lookup and Cube construction under the same caller options
     // so local waiting and record decoding share one retrieval lifetime.
-    const cubeInfo: CubeInfo = await this.getCubeInfo(key, options);
-    if (cubeInfo) return cubeInfo.getCube<cubeClass>(options);
-    else return undefined;
+    return this.getCubeInfo(key, options).then((cubeInfo: CubeInfo): cubeClass => cubeInfo?.getCube<cubeClass>(options));
   }
 
   /**

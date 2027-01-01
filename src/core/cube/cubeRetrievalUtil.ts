@@ -26,8 +26,8 @@ export function combineAbortSignals(signals: readonly AbortSignal[]): AbortSigna
   return controller.signal;
 }
 
-/** A single shutdown hook can govern many independent retrievals. */
-export type RetrievalLifetime = AbortSignal | Promise<unknown>;
+/** A shutdown signal, promise, or owner whose collection ends retrieval. */
+export type RetrievalLifetime = AbortSignal | Promise<unknown> | object;
 
 /** Owns cached signals shared by the retrieval services using a CubeStore. */
 export class RetrievalLifetimeRegistry {
@@ -41,19 +41,23 @@ export class RetrievalLifetimeRegistry {
   private readonly collected: FinalizationRegistry<AbortController> =
     new FinalizationRegistry((controller: AbortController): void => controller.abort());
 
-  /** Convert either supported lifetime form into a reusable cancellation signal. */
+  /** Convert the supplied lifetime into a reusable cancellation signal. */
   signalFor(until?: RetrievalLifetime): AbortSignal | undefined {
-    if (!until || 'aborted' in until) return until as AbortSignal | undefined;
+    // Signals and thenable shutdown hooks take precedence over ordinary owners.
+    if (!until) return undefined;
+    if ('aborted' in until && 'addEventListener' in until && typeof until.addEventListener === 'function') return until as AbortSignal;
+    if (!('then' in until) || typeof until.then !== 'function') return this.untilCollected(until);
+    const promise: Promise<unknown> = until as Promise<unknown>;
 
     // Modules can pass one shutdown promise to many retrievals without adding
     // another permanent reaction for every completed request.
-    let signal: AbortSignal = this.shutdownSignals.get(until);
+    let signal: AbortSignal = this.shutdownSignals.get(promise);
     if (!signal) {
       const controller: AbortController = new AbortController();
       const stop = (): void => controller.abort();
-      until.then(stop, stop);
+      promise.then(stop, stop);
       signal = controller.signal;
-      this.shutdownSignals.set(until, signal);
+      this.shutdownSignals.set(promise, signal);
     }
     return signal;
   }

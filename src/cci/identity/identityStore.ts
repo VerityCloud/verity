@@ -93,10 +93,17 @@ export class IdentityStore implements Shuttable {
    * it might still be parsing it's extension Cubes. It's events and async
    * generators will provide posts and other data as it becomes available.
    */
-  async retrieveIdentity(
+  retrieveIdentity(
       keyInput: CubeKey|string,
       options: IdentityOptions & CubeRequestOptions = {},
   ): Promise<Identity> {
+    // Drop the owner reference before the lookup can wait for the network.
+    if (options.retryUntil && this.cubeStore) options = { ...options, retryUntil: this.cubeStore.retrievalLifetimes.signalFor(options.retryUntil) };
+    return this.retrieveIdentityInternal(keyInput, options);
+  }
+
+  /** Resolve an Identity using options that no longer retain the requesting owner. */
+  private async retrieveIdentityInternal(keyInput: CubeKey|string, options: IdentityOptions & CubeRequestOptions): Promise<Identity> {
     // Input sanitation: Ensure the options object refers to this IdentityStore
     options.identityStore = this;
     // Identity already in store?

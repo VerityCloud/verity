@@ -11,7 +11,8 @@ import type { EventEmitter } from "events";
 /** Options shared by local and network reads. */
 export interface CubeRetrievalOptions extends GetCubeOptions {
   /**
-   * Keep waiting for missing Cubes until this signal aborts or promise settles.
+   * Keep waiting until the signal aborts, promise settles, or owner is collected.
+   * Owner collection is best effort; prefer explicit shutdown when available.
    * Overrides the overall timeout, leaving per-peer timeouts in effect.
    * Cancellation resolves to undefined. Omit for an ordinary finite read.
    */

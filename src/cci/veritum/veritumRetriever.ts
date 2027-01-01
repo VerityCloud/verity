@@ -206,9 +206,19 @@ export class VeritumRetriever
       options?: GetCubeOptionsT & GetVeritumOptions
   ): Promise<Veritum>;
 
-  async getVeritum(
+  getVeritum(
       key: CubeKey|string,
       options: Partial<GetCubeOptionsT&GetVeritumOptions> = {},
+  ): Promise<Veritum|ResolveRelsResult|ResolveRelsRecursiveResult|MetadataEnhancedRetrieval<Veritum>> {
+    // Replace the owner before starting the asynchronous retrieval.
+    if (options.retryUntil) options = { ...options, retryUntil: this.cubeStore.retrievalLifetimes.signalFor(options.retryUntil) };
+    return this.retrieveVeritum(key, options);
+  }
+
+  /** Retrieve and assemble a Veritum under the caller's lifetime. */
+  private async retrieveVeritum(
+      key: CubeKey|string,
+      options: Partial<GetCubeOptionsT&GetVeritumOptions>,
   ): Promise<Veritum|ResolveRelsResult|ResolveRelsRecursiveResult|MetadataEnhancedRetrieval<Veritum>> {
     // set default options
     if (options.resolveRels) (options as GetVeritumOptions).metadata ??= true;
@@ -345,10 +355,17 @@ export class VeritumRetriever
    */
   // TODO: This method contains lots of async glue code which should be
   //   generalised as a helpers, perhaps even included in mergeAsyncGenerators()
-  async *getNotifications(
+  getNotifications(
     keyInput: NotificationKey | string,
     options: GetNotificationsOptions = {},
   ): AsyncGenerator<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>> {
+    // Replace an owner with its signal before keeping options across yields.
+    if (options.retryUntil) options = { ...options, retryUntil: this.cubeStore.retrievalLifetimes.signalFor(options.retryUntil) };
+    return this.getNotificationsInternal(keyInput, options);
+  }
+
+  /** Retrieve notifications using a lifetime that does not retain the owner. */
+  private async *getNotificationsInternal(keyInput: NotificationKey | string, options: GetNotificationsOptions): AsyncGenerator<CoreVeritable|MetadataEnhancedRetrieval<CoreVeritable>> {
     // set default options
     options.format ??= RetrievalFormat.Veritum;
 
@@ -615,10 +632,17 @@ export class VeritumRetriever
    * instead.
    * @returns An AsyncGenerator yielding chunk Cubes in continuation order.
    */
-  async *getContinuationChunks(
+  getContinuationChunks(
     key: CubeKey | string,
     options: CubeRequestOptions|GetCubeOptionsT = {},  // undefined = will use RequestScheduler's default
   ): AsyncGenerator<Cube, boolean, void> {
+    // Keep only the signal while following the continuation chain.
+    if (options.retryUntil) options = { ...options, retryUntil: this.cubeStore.retrievalLifetimes.signalFor(options.retryUntil) };
+    return this.getContinuationChunksInternal(key, options);
+  }
+
+  /** Follow continuation links without retaining the requesting owner. */
+  private async *getContinuationChunksInternal(key: CubeKey | string, options: CubeRequestOptions|GetCubeOptionsT): AsyncGenerator<Cube, boolean, void> {
     // Give the whole chain one deadline for ordinary reads.
     // HACKHACK: break through our interfacing to adopt RequestScheduler's
     // timeout if there is one.
