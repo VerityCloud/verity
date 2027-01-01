@@ -909,8 +909,13 @@ export class RequestScheduler implements Shuttable {
   /** Batch eligible requests by their age and attempt history. */
   private performCubeRequest(peerSelected?: NetworkPeerIf): void {
     if (this._shutdown) return;
-    const notificationsPending: boolean =
-      Array.from(this.requestedNotifications.values()).some((req: CubeRequest): boolean => !req.settled);
+    let notificationsPending: boolean = false;
+    for (const req of this.requestedNotifications.values()) {
+      if (!req.settled) {
+        notificationsPending = true;
+        break;
+      }
+    }
     if (!this.queued.size && !notificationsPending) return;
 
     // Select a destination only when there is an online peer. Keep scheduling
@@ -922,8 +927,10 @@ export class RequestScheduler implements Shuttable {
     if (!peerSelected) {
       // Do not wake repeatedly for retries whose forced delay has not elapsed.
       const now: number = Date.now() / 1000;
-      const next: number = [...this.queued].reduce(
-        (earliest: number, req: ScheduledCubeRequest): number => Math.min(earliest, req.eligibleAt), Infinity);
+      let next: number = Infinity;
+      for (const req of this.queued) {
+        next = Math.min(next, req.eligibleAt);
+      }
       if (!notificationsPending && next > now && next < Infinity) {
         this.scheduleCubeRequest((next - now) * 1000);
       } else this.scheduleCubeRequest();
