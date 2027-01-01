@@ -225,7 +225,8 @@ export class RequestScheduler implements Shuttable {
     // Directed requests retain their explicit destination. General requests
     // enter the shared queue so the scheduler can batch and rotate them.
     if (peer) {
-      // Preserve immediate directed requests, but batch all subsequent attempts.
+      // send direct Cube request to user-selected peer
+      // maybe TODO: schedule and collect Cube requests to user-defined peers?
       this.sendBatch(peer, [req]);
     } else {
       this.queued.add(req);
@@ -234,7 +235,6 @@ export class RequestScheduler implements Shuttable {
     return result;
   }
 
-  /** Only timed-out, still wanted keys become eligible for another message. */
   private sendBatch(peer: NetworkPeerIf, requests: ScheduledCubeRequest[]): void {
     // Start one network timeout monitor per requested key. A timeout only
     // requeues work that still has at least one active caller.
@@ -1067,9 +1067,11 @@ export class RequestScheduler implements Shuttable {
     }
   }
 
-  /** Fulfill matching requests when a Cube becomes available locally.
-   * Keep this as an arrow property so its event listener can be removed on shutdown.
+  /**
+   * Fulfill matching requests when a Cube becomes available locally.
    */
+  // NOTE: must use arrow syntax to have this event handler pre-bound;
+  // otherwise, event subscription will not properly cancel on close
   private cubeAddedHandler: (cubeInfo: CubeInfo) => void = cubeInfo => {
     // do not accept any calls if this scheduler has already been shut down
     if (this._shutdown) return;
