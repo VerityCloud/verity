@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CubeKey } from "../../src/core/cube/coreCube.definitions";
 import { CubeInfo } from "../../src/core/cube/cubeInfo";
 import { CubeStore } from "../../src/core/cube/cubeStore";
-import { combineAbortSignals, untilCollected } from "../../src/core/cube/cubeRetrievalUtil";
+import { combineAbortSignals, RetrievalLifetimeRegistry } from "../../src/core/cube/cubeRetrievalUtil";
 import { cubeRetryDelay, RequestScheduler } from "../../src/core/networking/cubeRetrieval/requestScheduler";
 import { RoundrobinStrategy } from "../../src/core/networking/cubeRetrieval/requestStrategy";
 import { NetConstants } from "../../src/core/networking/networkDefinitions";
@@ -265,15 +265,38 @@ describe('persistent Cube scheduling', () => {
   });
 
   /**
+   * A long-lived shutdown promise may govern many reads in one service. Its
+   * registry should reuse one signal there, while separate services retain
+   * independent caches and still stop when the promise settles.
+   */
+  it('caches promise signals within each registry', async () => {
+    const firstRegistry: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
+    const secondRegistry: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
+    let finish: () => void;
+    const lifetime: Promise<void> = new Promise((resolve): void => { finish = resolve; });
+
+    const firstSignal: AbortSignal = firstRegistry.signalFor(lifetime);
+    const secondSignal: AbortSignal = secondRegistry.signalFor(lifetime);
+    expect(firstRegistry.signalFor(lifetime)).toBe(firstSignal);
+    expect(secondSignal).not.toBe(firstSignal);
+
+    finish();
+    await lifetime;
+    expect(firstSignal.aborted).toBe(true);
+    expect(secondSignal.aborted).toBe(true);
+  });
+
+  /**
    * A module has no explicit shutdown hook. Drop the last owner reference
    * while a key is queued and check actual GC releases the request. A strong
    * reference in the registry or scheduler would let abandoned work accumulate.
    */
   it.runIf(global.gc)('releases a collected owner without explicit cancellation', async () => {
     vi.useRealTimers();
+    const retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
     let owner: object = {};
-    const signal: AbortSignal = untilCollected(owner);
-    expect(untilCollected(owner)).toBe(signal);
+    const signal: AbortSignal = retrievalLifetimes.untilCollected(owner);
+    expect(retrievalLifetimes.untilCollected(owner)).toBe(signal);
     const result: Promise<CubeInfo> = scheduler.requestCube(key(9), { retryUntil: signal });
     owner = undefined;
     await vi.waitFor((): void => {
