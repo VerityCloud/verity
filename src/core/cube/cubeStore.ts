@@ -21,7 +21,7 @@ import { WeakValueMap } from "weakref";
 import { Buffer } from "buffer";
 import { CubeEmitterEvents, CubeRetrievalInterface, CubeEmitter, CubeIteratorOptions, CubeIteratorOptionsSublevel } from "./cubeRetrieval.definitions";
 import type { CubeRetrievalOptions } from "./cubeRetrieval.definitions";
-import { CubeWaiters, retrySignal } from "./cubeRetrievalUtil";
+import { CubeWaiters, RetrievalLifetimeRegistry } from "./cubeRetrievalUtil";
 
 // TODO: we need to be able to pin certain cubes
 // to prevent them from being pruned. This may be used to preserve cubes
@@ -92,6 +92,8 @@ export interface AddCubeOptions {
 }
 
 export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRetrievalInterface, CubeEmitter, Shuttable {
+  /** Reuse converted shutdown signals for local persistent reads. */
+  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
 
   readyPromise: Promise<undefined>;
 
@@ -371,7 +373,7 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
 
     // Stop immediately when the store is closing or the caller has already
     // ended its interest in this key.
-    const signal: AbortSignal = retrySignal(options.retryUntil);
+    const signal: AbortSignal = this.retrievalLifetimes.signalFor(options.retryUntil);
     const id: string = keyVariants(keyInput)?.keyString;
     if (!id || this.shuttingDown || signal.aborted) return undefined;
 

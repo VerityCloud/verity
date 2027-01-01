@@ -9,7 +9,7 @@ import type { CubeRetrievalInterface } from "../../core/cube/cubeRetrieval.defin
 import type { Cube } from "../cube/cube";
 
 import { Settings } from "../../core/settings";
-import { combineAbortSignals, retrySignal } from "../../core/cube/cubeRetrievalUtil";
+import { combineAbortSignals, RetrievalLifetimeRegistry } from "../../core/cube/cubeRetrievalUtil";
 import { keyVariants } from "../../core/cube/keyUtil";
 import { logger } from "../../core/logger";
 import { CancellableGenerator } from "../../core/helpers/asyncGenerators";
@@ -62,6 +62,9 @@ export class VeritumRetriever
   <GetCubeOptionsT extends CubeRequestOptions = CubeRequestOptions>
   implements VeritumRetrievalInterface<GetCubeOptionsT>, Shuttable
 {
+  /** Reuse one converted signal for each caller shutdown promise. */
+  private readonly retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
+
   /**
    * Provide an AbortController screaming abort when we shut down
    * (this is for retrieval retry cancellation)
@@ -76,7 +79,7 @@ export class VeritumRetriever
     // Combine the caller's lifetime with this retriever's lifetime so closing
     // the retriever releases its share without cancelling other retrievers.
     return { ...options, retryUntil: combineAbortSignals([
-      this.abortOnShutdown.signal, retrySignal(options.retryUntil),
+      this.abortOnShutdown.signal, this.retrievalLifetimes.signalFor(options.retryUntil),
     ]) };
   }
 
@@ -377,7 +380,7 @@ export class VeritumRetriever
     // Closing the iterator shall abort pending requests.
     const closed: AbortController = new AbortController();
     const abortNetworkRequests: AbortSignal = options.retryUntil
-      ? combineAbortSignals([closed.signal, retrySignal(options.retryUntil), this.abortOnShutdown.signal])
+      ? combineAbortSignals([closed.signal, this.retrievalLifetimes.signalFor(options.retryUntil), this.abortOnShutdown.signal])
       : undefined;
 
     // Helper function to wrap a promise so that it resolves to a tuple of
@@ -627,7 +630,7 @@ export class VeritumRetriever
     const deadline: number = options.retryUntil || !timeout ? Infinity : Date.now() + timeout;
     const closed: AbortController = new AbortController();
     const signals: AbortSignal[] = [this.abortOnShutdown.signal, closed.signal];
-    if (options.retryUntil) signals.push(retrySignal(options.retryUntil));
+    if (options.retryUntil) signals.push(this.retrievalLifetimes.signalFor(options.retryUntil));
     else if (timeout > 0) signals.push(AbortSignal.timeout(timeout));
     const signal: AbortSignal = combineAbortSignals(signals);
 
