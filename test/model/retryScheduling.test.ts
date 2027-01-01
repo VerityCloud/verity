@@ -293,7 +293,7 @@ describe('persistent Cube scheduling', () => {
    */
   it.runIf(global.gc)('releases a collected owner without explicit cancellation', async () => {
     vi.useRealTimers();
-    const retrievalLifetimes: RetrievalLifetimeRegistry = new RetrievalLifetimeRegistry();
+    const retrievalLifetimes: RetrievalLifetimeRegistry = store.retrievalLifetimes;
     let owner: object = {};
     const signal: AbortSignal = retrievalLifetimes.untilCollected(owner);
     expect(retrievalLifetimes.untilCollected(owner)).toBe(signal);
