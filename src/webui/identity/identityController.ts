@@ -139,7 +139,7 @@ export class IdentityController extends VerityController {
       // (one second by default).
       // If not successful, Identity will be constructed empty and may later
       // adopt the existing root Cube as it arrives.
-      timeout: this.options.identityLoginRetrievalWait,
+      timeout: Math.max(1, this.options.identityLoginRetrievalWait * 1000),
     });
     // TODO provide proper feedback if login fails; just constructing a new Identity on e.g. a network error or a type is a very confusing user experience
     if (identity === undefined) {
