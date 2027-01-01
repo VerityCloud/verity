@@ -878,7 +878,7 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
     // Yield each Identity as it arrives and release outstanding lookups when
     // the consumer stops reading.
     try {
-      yield* resolveAndYield(retrievals);
+      for await (const identity of resolveAndYield(retrievals)) yield identity;
     } finally {
       controller.abort();
     }
