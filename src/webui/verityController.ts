@@ -41,16 +41,66 @@ export interface ControllerContext {
    * which is the central instance controlling the user interface.
    */
   nav: NavControllerIf;
+
+  /** Return current browser environment values for a child controller. */
+  getEnvironment?(): VerityControllerEnvironment;
+}
+
+/** Width and height of the visible browser viewport. */
+export interface VerityViewport {
+  width: number;
+  height: number;
+}
+
+/** Browser-provided values captured for a controller when it is constructed. */
+export interface VerityControllerEnvironment {
+  /** Current page URL, including its query parameters. */
+  url: URL;
+  /** Query parameters captured from the current page URL. */
+  getParams: URLSearchParams;
+  /** Browser locale used for user-facing date and number formatting. */
+  locale?: string;
+  /** Visible viewport dimensions. */
+  viewport: VerityViewport;
+  /** Browser password-credential constructor, when supported. */
+  passwordCredential?: typeof globalThis.PasswordCredential;
+  /** Browser credential store, when supported. */
+  credentials?: Navigator["credentials"];
+}
+
+/** Capture browser environment values, with explicit values taking precedence. */
+export function createVerityControllerEnvironment(
+  overrides: Partial<VerityControllerEnvironment> = {},
+): VerityControllerEnvironment {
+  const browserWindow: Window | undefined = typeof window === "undefined" ? undefined : window;
+  const url: URL = overrides.url ?? new URL(browserWindow?.location.href ?? "http://localhost/");
+  const viewport: VerityViewport = overrides.viewport ?? {
+    width: browserWindow?.visualViewport?.width ?? browserWindow?.innerWidth ?? 0,
+    height: browserWindow?.visualViewport?.height ?? browserWindow?.innerHeight ?? 0,
+  };
+
+  return {
+    url,
+    getParams: overrides.getParams ?? new URLSearchParams(url.search),
+    locale: overrides.locale ?? browserWindow?.navigator.language,
+    viewport,
+    passwordCredential: overrides.passwordCredential ?? globalThis.PasswordCredential,
+    credentials: overrides.credentials ?? browserWindow?.navigator.credentials,
+  };
 }
 
 export interface VerityControllerOptions {
   contentAreaView?: VerityView | typeof VerityView;
   htmlTemplateOverride?: HTMLTemplateElement;
+  /** Environment values to use instead of the current browser defaults. */
+  environment?: Partial<VerityControllerEnvironment>;
 }
 
 /** Abstract base class for our controllers */
 export class VerityController implements ControllerContext {
   public contentAreaView: VerityView = undefined;
+  /** Browser environment values captured when this controller was constructed. */
+  readonly environment: VerityControllerEnvironment;
 
 
   //###
@@ -62,6 +112,11 @@ export class VerityController implements ControllerContext {
   get nav(): NavControllerIf { return this.parent.nav }
   get identity(): Identity { return this.parent.identityController.identity }
   get identityStore(): IdentityStore { return this.parent.identityController.identityStore }
+
+  /** Capture environment values for a controller created by this controller. */
+  getEnvironment(): VerityControllerEnvironment {
+    return createVerityControllerEnvironment(this.options.environment);
+  }
 
   //###
   //#endregion
@@ -129,6 +184,11 @@ export class VerityController implements ControllerContext {
     readonly parent: ControllerContext,
     public options: VerityControllerOptions = {}
   ){
+    this.environment = createVerityControllerEnvironment({
+      ...parent.getEnvironment?.(),
+      ...options.environment,
+    });
+
     // If specified, set or instantiate the contentAreaView.
     if (options.contentAreaView) {
       this.contentAreaView = this.constructViewIfRequired(

@@ -3,7 +3,7 @@ import { IdentityOptions } from "../cci/identity/identity.definitions";
 import { VerityNodeIf, VerityNodeOptions, dummyVerityNode } from "../cci/verityNode";
 import { IdentityController, IdentityControllerOptions } from "./identity/identityController";
 import { NavControllerIf, NavItem } from "./navigation/navigationDefinitions";
-import { ControllerContext, VerityController } from "./verityController";
+import { ControllerContext, VerityController, createVerityControllerEnvironment, VerityControllerEnvironment } from "./verityController";
 
 
 /** Mock for testing only */
@@ -26,10 +26,16 @@ export class DummyControllerContext implements ControllerContext {
   readonly nav: NavControllerIf;
   readonly cockpit: Cockpit;
   readonly identityController: IdentityController;
+  private readonly environmentOverrides: Partial<VerityControllerEnvironment>;
+
+  getEnvironment(): VerityControllerEnvironment {
+    return createVerityControllerEnvironment(this.environmentOverrides);
+  }
 
   constructor(
     options: DummyControllerContextOptions = {},
   ){
+    this.environmentOverrides = options.environment ?? {};
     this.node = options.node ?? dummyVerityNode(options);
     this.nav = options.nav ?? new DummyNavController();
     this.cockpit = options.cockpit ?? new Cockpit(this.node, { identity: () => this.identityController?.identity ?? undefined });

@@ -1,3 +1,5 @@
+import type { VerityViewport } from "./verityController";
+
 // Note: This is not really a controller... it doesn't even inherit from
 // VerityController. It's just a quick'n'dirty hack to manage the startup
 // animation. Maybe we'll rework it into a real controller some day...
@@ -5,6 +7,8 @@ export class VeraAnimationController {
   private currentTimer: NodeJS.Timeout = undefined;  // it's actually not a NodeJS.Timeout in the browser environment, but we're developing on NodeJS so that's fine
   private veraNest: HTMLElement;
   private veraImg: HTMLImageElement;
+
+  constructor(private readonly viewport: VerityViewport) {}
 
   /**
    * Initiate startup animation:
@@ -16,9 +20,9 @@ export class VeraAnimationController {
     const natRect: DOMRect = this.veraNest.getBoundingClientRect();
     // move vera to centera of screen
     this.veraNest.setAttribute("style", `transform: translate(${
-        window.visualViewport.width/2 - natRect.x - natRect.width/2
+        this.viewport.width/2 - natRect.x - natRect.width/2
       }px, ${
-        window.visualViewport.height/2 - natRect.y - natRect.height
+        this.viewport.height/2 - natRect.y - natRect.height
       }px);`);
     this.veraNest.classList.replace("hidden", "fade-in");  // fade vera in
 
