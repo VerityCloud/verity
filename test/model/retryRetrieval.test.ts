@@ -129,7 +129,6 @@ describe('retrieval lifetime', () => {
     expect((await cockpit.getCubeInfo(key, { retryUntil: stop.signal })).key).toEqual(key);
     expect(scheduler.cubeAlreadyRequested(key)).toBe(false);
   });
-
   /**
    * Two missing siblings are already requested when the module or retriever
    * closes. Neither may continue retrying or turn the available prefix into
@@ -258,7 +257,6 @@ describe('retrieval lifetime', () => {
     void reader.fullyParsed.then((): void => { fullParseFinished = true; });
     await Promise.resolve();
     expect(fullParseFinished).toBe(false);
-
     await node.cubeStore.addCube(index);
     // Completion should now expose the index's recommendation exactly once.
     await reader.fullyParsed;
