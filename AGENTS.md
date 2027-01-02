@@ -108,6 +108,17 @@ When testing a configurable boundary, set it explicitly in the fixture.
 For example, pass `{ maxReplacements: 10 }` when asserting ten fields.
 Reserve reliance on a default for tests specifically checking that default.
 
+#### Performance
+
+Make sure to write well-performing code. Do not assume data structures will remain
+small, generally aim for O(log n) performance or better in production code.
+The deeper you get to Verity's core, the more important that gets.
+In the actual Verity core layer, we generally don't accept anything worse than O(log n)
+unless you can show that data structures will actually remain small.
+
+On higher layers, particular in client application code, these requirements can
+be relaxed if it is certain that data structures involved will remain small.
+
 ### Testing
 
 #### General Testing Principles
@@ -149,7 +160,9 @@ Whenever applicable, all features must be covered at the very least be one
 end-to-end test scenario in addition to the unit tests you already wrote.
 
 - End-to-end testing must be done through the Web UI using the JSDOM environment.
-- End-to-end tests must be located in the `test/e2e/` folder.
+- End-to-end tests in the Verity repo itself must be located in the
+  `test/<layer>/e2e/` directories, e.g. `test/core/e2e/` or `/test/cci/e2e/`;
+  in application repositories, it will usually be just `test/e2e`.
 - End-to-end tests must involve multiple independent nodes communicating through
   actual network usage (though constrained to local loopback).
 - End-to-end tests are feature tests, not unit tests:

@@ -254,6 +254,9 @@ let cubeStore: CubeStore;
       const restoredMuc: Cube = await cubeStore.getCube(idkey);
       expect(restoredMuc).toBeInstanceOf(Cube);
       const restored: Identity = await Identity.Construct(cubeStore, restoredMuc)
+      // Construct now returns after the root parse; await the advertised post
+      // graph before asserting the complete restored post list.
+      await restored.fullyParsed;
       expect(restored.getPostCount()).toEqual(TESTPOSTCOUNT);
       for (const expectedKey of testPostKeys) {
         expect(restored.hasPost(expectedKey)).toBeTruthy();
@@ -325,6 +328,8 @@ let cubeStore: CubeStore;
       // now try an Identity restore from this MUC
       const restored: Identity =
         await Identity.Construct(cubeStore, idMuc, idTestOptions);
+      // Post references may still be loading after the root is ready.
+      await restored.fullyParsed;
       // restored Identity should correctly list two posts, A and B
       expect(restored.getPostCount()).toEqual(2);
       expect(restored.hasPost(keyA)).toBeTruthy();
@@ -408,6 +413,8 @@ let cubeStore: CubeStore;
       // let's put it all together:
       // all subscription recommendations correctly restored?
       const restored: Identity = await Identity.Construct(cubeStore, masterCube);
+      // Recommendation indices are loaded in the background after Construct.
+      await restored.fullyParsed;
       expect(restored.getPublicSubscriptionCount()).toEqual(TESTSUBCOUNT);
       for (let i = 0; i < TESTSUBCOUNT; i++) {
         expect(restored.hasPublicSubscription(subs[i].keyString)).toBeTruthy();

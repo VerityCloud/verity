@@ -20,7 +20,8 @@ import { EventEmitter } from "events";
 import { WeakValueMap } from "weakref";
 import { Buffer } from "buffer";
 import { CubeEmitterEvents, CubeRetrievalInterface, CubeEmitter, CubeIteratorOptions, CubeIteratorOptionsSublevel } from "./cubeRetrieval.definitions";
-import { GetCubeOptions } from "./coreCube.definitions";
+import type { CubeRetrievalOptions } from "./cubeRetrieval.definitions";
+import { CubeWaiters, retrySignal } from "./cubeRetrievalUtil";
 
 // TODO: we need to be able to pin certain cubes
 // to prevent them from being pruned. This may be used to preserve cubes
@@ -90,7 +91,7 @@ export interface AddCubeOptions {
   autoIncrementPmuc?: boolean;
 }
 
-export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRetrievalInterface<GetCubeOptions>, CubeEmitter, Shuttable {
+export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRetrievalInterface, CubeEmitter, Shuttable {
 
   readyPromise: Promise<undefined>;
 
@@ -304,6 +305,8 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
         }
       }
 
+      // Wake callers only after the Cube is fully stored and indexed.
+      this.waiting.get(cubeInfo.keyString)?.finish(cubeInfo);
       // inform our application(s) about the new cube
       try {
         // logger.trace(`CubeStore: Added cube ${cubeInfo.keystring}, emitting cubeAdded`)
@@ -352,7 +355,41 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
     return count;
   }
 
-  async getCubeInfo(keyInput: CubeKey | string, noLogErr: boolean = false): Promise<CubeInfo> {
+  /** Local waiters share one addition listener per key without polling storage. */
+  private readonly waiting: Map<string, CubeWaiters> = new Map();
+
+  /**
+   * Retrieve the stored CubeInfo. With retryUntil, wait for a future local add.
+   * The boolean form is retained for internal calls that suppress read errors.
+   */
+  async getCubeInfo(keyInput: CubeKey | string, options: CubeRetrievalOptions | boolean = false): Promise<CubeInfo> {
+    // Keep ordinary reads on the existing one-shot path, including the legacy
+    // boolean used by internal callers to suppress storage error logs.
+    if (typeof options === 'boolean' || !options.retryUntil) {
+      return this.readCubeInfo(keyInput, options === true);
+    }
+
+    // Stop immediately when the store is closing or the caller has already
+    // ended its interest in this key.
+    const signal: AbortSignal = retrySignal(options.retryUntil);
+    const id: string = keyVariants(keyInput)?.keyString;
+    if (!id || this.shuttingDown || signal.aborted) return undefined;
+
+    // Share one local waiter list per key and register it before reading. An
+    // add that races with the read will therefore wake this caller as well.
+    let waiters: CubeWaiters = this.waiting.get(id);
+    if (!waiters) {
+      waiters = new CubeWaiters((): void => { this.waiting.delete(id); });
+      this.waiting.set(id, waiters);
+      this.readCubeInfo(keyInput, true).then((info: CubeInfo): void => {
+        if (info) waiters.finish(info);
+      }, (): void => waiters.finish());
+    }
+    return waiters.wait(signal);
+  }
+
+  /** Read the current value without registering interest in future additions. */
+  private async readCubeInfo(keyInput: CubeKey | string, noLogErr: boolean): Promise<CubeInfo> {
     // input normalisation
     const key = keyVariants(keyInput);
     if (key === undefined) return undefined;
@@ -396,9 +433,11 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
    */
   async getCube<cubeClass extends CoreCube>(
     key: CubeKey | string,
-    options: GetCubeOptions = {},
+    options: CubeRetrievalOptions = {},
   ): Promise<cubeClass> {
-    const cubeInfo: CubeInfo = await this.getCubeInfo(key);
+    // Keep CubeInfo lookup and Cube construction under the same caller options
+    // so local waiting and record decoding share one retrieval lifetime.
+    const cubeInfo: CubeInfo = await this.getCubeInfo(key, options);
     if (cubeInfo) return cubeInfo.getCube<cubeClass>(options);
     else return undefined;
   }
@@ -716,6 +755,9 @@ export class CubeStore extends EventEmitter<CubeEmitterEvents> implements CubeRe
     new Promise(resolve => this.shutdownPromiseResolve = resolve);
   shutdown(): Promise<void> {
     this._shutdown = true;
+    // Local waiters cannot be fulfilled after shutdown, so release them before
+    // closing the backing database.
+    for (const waiters of this.waiting.values()) waiters.finish();
     Promise.all([
       this.leveldb?.shutdown(Sublevels.CUBES),
       this.leveldb?.shutdown(Sublevels.INDEX_DIFF),

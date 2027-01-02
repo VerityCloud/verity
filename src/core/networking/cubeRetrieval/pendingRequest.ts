@@ -1,5 +1,6 @@
 import { CubeKey } from "../../cube/coreCube.definitions";
 import { CubeInfo } from "../../cube/cubeInfo";
+import { CubeWaiters } from "../../cube/cubeRetrievalUtil";
 import { Settings } from "../../settings";
 import { SubscriptionConfirmationMessage } from "../networkMessage";
 import { NetworkPeerIf } from "../networkPeerIf";
@@ -108,6 +109,42 @@ export class CubeRequest extends PendingRequest<CubeInfo, CubeRequestSupplementa
   }
 }
 
+
+/** One wire request shared by callers with independent deadlines and lifetimes. */
+export class ScheduledCubeRequest extends CubeRequest {
+  /** All active callers for this key and peer selection. */
+  readonly waiters: CubeWaiters;
+  /** Number of wire attempts made for this key. */
+  attempts: number = 0;
+  /** Unix time in seconds when the first attempt failed. */
+  firstFailureAt?: number;
+  /** Unix time in seconds when the latest wire attempt began. */
+  lastAttemptAt: number = 0;
+  /** Earliest Unix time in seconds for the next attempt. */
+  eligibleAt: number = 0;
+
+  constructor(key: CubeKey, readonly requestFrom: NetworkPeerIf | undefined, remove: () => void) {
+    super(0, { key });
+
+    // Keep the wire attempt alive while at least one caller is interested.
+    // The final caller leaving removes the queued request and stops its timer.
+    this.waiters = new CubeWaiters((): void => {
+      remove();
+      if (!this.settled) this.shutdown();
+    });
+  }
+
+  /** Release every caller and the in-flight monitor together. */
+  override fulfilled(info: CubeInfo): void {
+    super.fulfilled(info);
+    this.waiters.finish(info);
+  }
+
+  /** Resolve all callers when the scheduler or final caller cancels this request. */
+  override shutdown(): void {
+    this.fulfilled(undefined);
+  }
+}
 
 /**
  * A NetworkRequestMonitor observes and tracks the status of a single network

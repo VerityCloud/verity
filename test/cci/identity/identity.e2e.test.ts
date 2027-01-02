@@ -194,6 +194,13 @@ describe('Identity: end-to-end tests', () => {
 
       // verify all indirect subscriptions are correctly recognized as within
       // this user's web of trust
+      // A retrieved root can be ready before its recommendation indices.
+      // Wait for each followed Identity's full graph before comparing the
+      // snapshot against the complete expected web of subscriptions.
+      for (const key of testSubs) {
+        const subscription: Identity = await restored.getPublicSubscriptionIdentity(key);
+        if (subscription) await subscription.fullyParsed;
+      }
       const restoredWot: Set<string> = await restored.recursiveWebOfSubscriptions(1);
       for (let i=0; i<testSubSubs.length; i++) {
         expect(restoredWot).toContainEqual(keyVariants(testSubSubs[i]).keyString);
