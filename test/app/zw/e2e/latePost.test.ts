@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import { VerityUI } from "../../src/webui/verityUI";
-import { VerityNode } from "../../src/cci/verityNode";
-import { Identity } from "../../src/cci/identity/identity";
-import { Cube, cciFamily } from "../../src/cci/cube/cube";
-import { VerityField } from "../../src/cci/cube/verityField";
-import { RelationshipType } from "../../src/cci/cube/relationship";
-import { CubeKey } from "../../src/core/cube/coreCube.definitions";
-import { NetworkPeerIf } from "../../src/core/networking/networkPeerIf";
-import { SupportedTransports } from "../../src/core/networking/networkDefinitions";
-import { Peer } from "../../src/core/peering/peer";
-import { WebSocketAddress } from "../../src/core/peering/addressing";
-import { testCciOptions } from "../cci/testcci.definitions";
-import { loadVerityBaseTemplate } from "../web/ui/uiTestSetup";
+import { VerityUI } from "../../../../src/webui/verityUI";
+import { VerityNode } from "../../../../src/cci/verityNode";
+import { Identity } from "../../../../src/cci/identity/identity";
+import { Cube, cciFamily } from "../../../../src/cci/cube/cube";
+import { VerityField } from "../../../../src/cci/cube/verityField";
+import { RelationshipType } from "../../../../src/cci/cube/relationship";
+import { CubeKey } from "../../../../src/core/cube/coreCube.definitions";
+import { NetworkPeerIf } from "../../../../src/core/networking/networkPeerIf";
+import { SupportedTransports } from "../../../../src/core/networking/networkDefinitions";
+import { Peer } from "../../../../src/core/peering/peer";
+import { WebSocketAddress } from "../../../../src/core/peering/addressing";
+import { testCciOptions } from "../../../cci/testcci.definitions";
+import { loadZwTemplate } from "../ui/zwUiTestSetup";
 
 /**
  * A second device logs in while the first device has only the profile and
@@ -21,7 +21,7 @@ import { loadVerityBaseTemplate } from "../web/ui/uiTestSetup";
  * post over loopback without a second login or a change to the profile.
  */
 it('recovers the rest of the post list after a missing post becomes available', async () => {
-  await loadVerityBaseTemplate();
+  await loadZwTemplate();
   const remote: VerityNode = await VerityNode.Create({
     ...testCciOptions, autoConnect: false, lightNode: true,
     transports: new Map([[SupportedTransports.ws, 18267]]),
