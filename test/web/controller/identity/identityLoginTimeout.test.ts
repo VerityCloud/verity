@@ -1,24 +1,16 @@
-// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { DummyControllerContext } from '../../../../src/webui/testingDummies';
 import { Identity } from '../../../../src/cci/identity/identity';
 import { IDENTITY_LOGIN_RETRIEVAL_WAIT } from '../../../../src/webui/webuiSettings';
 import { testCciOptions } from '../../../cci/testcci.definitions';
 
-/** Build the same input fields used by the password login form. */
-function passwordForm(username: string, password: string): HTMLFormElement {
-  const form: HTMLFormElement = document.createElement('form');
-  form.innerHTML = '<input class="verityLoginUsernameInput"><input class="verityLoginPasswordInput">';
-  form.querySelector<HTMLInputElement>('.verityLoginUsernameInput').value = username;
-  form.querySelector<HTMLInputElement>('.verityLoginPasswordInput').value = password;
-  return form;
-}
-
 describe('IdentityController login retrieval wait', () => {
   /**
    * A user logs in while no matching Identity exists on the network. The
    * application sets a short wait, after which login should create an Identity
-   * with the requested name. Without the deadline the login remains pending.
+   * with the requested name.
+   *
+   * Without the deadline, the login would remain pending.
    */
   it('creates an Identity after the configured wait for a missing root', async () => {
     const context: DummyControllerContext = new DummyControllerContext({
@@ -29,7 +21,7 @@ describe('IdentityController login retrieval wait', () => {
     try {
       // A missing root cannot resolve the login before its configured deadline.
       let complete: boolean = false;
-      const login: Promise<void> = context.identityController.performPasswordLogin(passwordForm('new user', 'password'))
+      const login: Promise<void> = context.identityController.performPasswordLogin('new user', 'password')
         .then((): void => { complete = true; });
       await new Promise<void>(resolve => setTimeout(resolve, 30));
       expect(complete).toBe(false);
@@ -83,7 +75,7 @@ describe('IdentityController login retrieval wait', () => {
       await existing.store();
 
       // Login should recover that profile using the same credentials.
-      await context.identityController.performPasswordLogin(passwordForm('existing user', 'password'));
+      await context.identityController.performPasswordLogin('existing user', 'password');
       expect(context.identityController.identity.keyString).toBe(existing.keyString);
       expect(context.identityController.identity.name).toBe('Existing profile');
     } finally {
