@@ -149,7 +149,9 @@ Whenever applicable, all features must be covered at the very least be one
 end-to-end test scenario in addition to the unit tests you already wrote.
 
 - End-to-end testing must be done through the Web UI using the JSDOM environment.
-- End-to-end tests must be located in the `test/e2e/` folder.
+- End-to-end tests in the Verity repo itself must be located in the
+  `test/<layer>/e2e/` directories, e.g. `test/core/e2e/` or `/test/cci/e2e/`;
+  in application repositories, it will usually be just `test/e2e`.
 - End-to-end tests must involve multiple independent nodes communicating through
   actual network usage (though constrained to local loopback).
 - End-to-end tests are feature tests, not unit tests:
