@@ -207,7 +207,6 @@ export class Identity extends EventEmitter<IdentityEvents> implements CubeEmitte
   }
 
   /**
-   * @deprecated Identity.ready should not be awaited in production code, TODO refine API
    * @static Convenient await-able wrapper around the constructor.
    * Depending on whether you provide a key pair or an existing Identity MUC,
    * this will either create a brand new Identity or parse an existing one
