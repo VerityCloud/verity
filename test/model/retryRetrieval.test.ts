@@ -5,6 +5,7 @@ import { FieldType } from "../../src/cci/cube/cube.definitions";
 import { RelationshipType } from "../../src/cci/cube/relationship";
 import { VerityField } from "../../src/cci/cube/verityField";
 import { Identity } from "../../src/cci/identity/identity";
+import { IdentityStore } from "../../src/cci/identity/identityStore";
 import { Veritum } from "../../src/cci/veritum/veritum";
 import { VeritumRetriever } from "../../src/cci/veritum/veritumRetriever";
 import { VerityNode } from "../../src/cci/verityNode";
@@ -128,7 +129,6 @@ describe('retrieval lifetime', () => {
     expect((await cockpit.getCubeInfo(key, { retryUntil: stop.signal })).key).toEqual(key);
     expect(scheduler.cubeAlreadyRequested(key)).toBe(false);
   });
-
   /**
    * Two missing siblings are already requested when the module or retriever
    * closes. Neither may continue retrying or turn the available prefix into
@@ -257,7 +257,6 @@ describe('retrieval lifetime', () => {
     void reader.fullyParsed.then((): void => { fullParseFinished = true; });
     await Promise.resolve();
     expect(fullParseFinished).toBe(false);
-
     await node.cubeStore.addCube(index);
     // Completion should now expose the index's recommendation exactly once.
     await reader.fullyParsed;
@@ -354,6 +353,36 @@ describe('retrieval lifetime', () => {
     expect(fullParseFinished).toBe(true);
     expect(reader.shuttingDown).toBe(false);
     await reader.shutdown();
+  });
+
+  /**
+   * A missing Identity root is queued in the network scheduler. Aborting its
+   * only caller must release that scheduled request through IdentityStore,
+   * rather than only settling the caller-facing promise.
+   */
+  it('removes a scheduled root request when retrieveIdentity is cancelled', async (): Promise<void> => {
+    // No peer is connected, so the scheduler keeps the missing root queued.
+    // This lets the test observe cancellation before any response can arrive.
+    const identityStore: IdentityStore = new IdentityStore(node.veritumRetriever);
+    const owner: AbortController = new AbortController();
+    const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missing, {
+      retryUntil: owner.signal,
+    });
+
+    try {
+      await vi.waitFor((): void => {
+        expect(scheduler.cubeAlreadyRequested(missing)).toBe(true);
+      });
+
+      owner.abort();
+      await expect(retrieval).resolves.toBeUndefined();
+      await vi.waitFor((): void => {
+        expect(scheduler.cubeAlreadyRequested(missing)).toBe(false);
+      });
+    } finally {
+      owner.abort();
+      await identityStore.shutdown();
+    }
   });
 
 });
