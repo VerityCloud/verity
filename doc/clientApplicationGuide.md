@@ -275,22 +275,23 @@ should use an Identity-bound cockpit.
 Identity-bound cockpits perform common tasks in the background, such as
 automatically decrypting Verita for which the Identity is a recipient.
 
+### Retrieval lifetimes
+Retrievals should not be expected to succeed on the first try, they can
+fail for all kinds of reasons. Retries are the norm, and sometimes some
+data may not be available at all.
 
-### One record
+Verity automatically keeps trying to fetch data for you if you pass a
+`retryUntil` option indicating until when you still need it.
+
+If the client unit of code has a shutdown promise, it will usually be a good
+choice to pass as `retryUntil`:
 
 ```ts
-const veritum = await cockpit.getVeritum(key);
-if (!veritum) return undefined;
+const pending = cockpit.getVeritum(key, { retryUntil: this.shutdownPromise });
 ```
 
-Returns a plain `Veritum`.
-This default form is recommended when you only need the record itself.
-
-### Waiting for unavailable records
-
-When a module still needs a missing record after the ordinary timeout, pass
-`retryUntil` to `getVeritum`, `getCube` or `getCubeInfo`. Use a shutdown promise
-such as `this.shutdownPromise` or an `AbortSignal`. Reuse it across requests.
+If you don't have or don't want to use the client's shutdown promise, you can
+define your own abort conditions like this:
 
 ```ts
 const session = new AbortController();
@@ -300,29 +301,20 @@ const record = await pending;
 if (record) display(record);
 ```
 
-The promise stays pending across peer timeouts and offline periods until
-the record arrives, the lifetime ends, or the retriever shuts down. Aborting
-the signal or settling the shutdown promise ends this caller's wait with
-`undefined`. Other callers for the same key keep their own lifetimes. With
-metadata enabled, check `main` for the result. A successful read stops retrying.
-Use a subscription for future updates.
+If neither is an option, use `retryUntil: untilCollected(this)` from
+`verity/core/cube/cubeRetrievalUtil` which will keep the request scheduled
+until the caller gets destructed.
+This is best effort; prefer explicit shutdown whenever possible.
 
-When network messages are full, the scheduler gives priority according to
-attempt history and time spent waiting. Persistent failures eventually acquire
-a slowly growing delay between attempts. The thresholds, delays and growth
-period are configurable through the request scheduler; their defaults are in
-`Settings` and durations are expressed in seconds.
+### Retrieving a single record
 
-This option replaces the overall `timeout` and applies to missing continuation
-Cubes and requested relationships. With `localOnly` or a bare `CubeStore`,
-it waits for local additions without sending network requests. Omit
-`retryUntil` for ordinary finite reads, including snapshots that should
-return immediately with the available chunks.
+```ts
+const veritum = await cockpit.getVeritum(key);
+if (!veritum) return undefined;
+```
 
-If the caller has no shutdown hook, use `retryUntil: untilCollected(this)`
-from `verity/core/cube/cubeRetrievalUtil`. This is best effort. JavaScript
-does not guarantee when finalizers run, and a pending callback that captures
-the owner can keep it alive. Prefer explicit shutdown whenever possible.
+Returns a plain `Veritum`.
+This default form is recommended when you only need the record itself.
 
 ### Linked records
 
