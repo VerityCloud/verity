@@ -121,13 +121,9 @@ export class IdentityController extends VerityController {
    * Called from: login form view
    * Submit method.
    */
-  async performPasswordLogin(form: HTMLFormElement) {
+  async performPasswordLogin(username: string, password: string): Promise<Identity> {
     this.contentAreaView?.clearAlerts?.();
 
-    const username: string =
-      (form.querySelector(".verityLoginUsernameInput") as HTMLInputElement).value;
-    const password: string =
-      (form.querySelector(".verityLoginPasswordInput") as HTMLInputElement).value;
     // TODO: enforce some minimum length for both
     let identity: Identity = await Identity.Load(this.node.veritumRetriever, {
       ...this.options,
@@ -158,6 +154,7 @@ export class IdentityController extends VerityController {
     }
     await this.finaliseLogin(identity);
     this.close();
+    return identity;
   }
 
 
@@ -166,11 +163,9 @@ export class IdentityController extends VerityController {
    * Called from: login form view
    * Submit method.
    */
-  async performBip39Login(form: HTMLFormElement) {
+  async performBip39Login(recoveryPhrase: string): Promise<Identity> {
     this.contentAreaView?.clearAlerts?.();
 
-    const recoveryPhrase: string =
-      (form.querySelector(".verityLoginBip39Input") as HTMLInputElement).value;
     const identity: Identity = await Identity.Load(this.node.veritumRetriever, {
       ...this.options,
       recoveryPhrase,
@@ -185,10 +180,11 @@ export class IdentityController extends VerityController {
           container: ".verityLoginFormBip39ErrorMessage",
           type: "danger",
       });
-      return;
+      return undefined;
     }
     await this.finaliseLogin(identity);
     this.close();
+    return identity;
   }
 
   /**
