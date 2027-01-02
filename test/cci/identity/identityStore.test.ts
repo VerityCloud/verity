@@ -82,10 +82,133 @@ describe('IdentityStore', () => {
       expect(retrieved.name).toEqual("Probator conversionis");
     });
 
-    it('returns undefined if Identity is neither in store nor retrievable', async () => {
+    /**
+     * The root is missing and the caller explicitly gives this read a short
+     * deadline. The store should return undefined when that deadline expires,
+     * even though its default lifetime would keep retrying while the store is open.
+     * Ignoring the timeout would leave a deliberately bounded lookup pending.
+     */
+    it('returns undefined after an explicitly supplied retrieval timeout', async () => {
+      // The key has no root in the store, so only the explicit deadline can
+      // finish this otherwise persistent Identity lookup.
       expect(await identityStore.retrieveIdentity(
-        Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 404) as CubeKey
+        Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 404) as CubeKey,
+        { timeout: 10 },
       )).toBeUndefined();
+    });
+
+    /**
+     * A caller asks for an Identity whose root Cube is absent, then the same
+     * CubeStore receives that root while the IdentityStore remains open. The
+     * original request should complete with the newly reconstructed Identity;
+     * returning on the first miss would force the application to retry manually.
+     */
+    it('keeps waiting for a missing root until it is stored', async (): Promise<void> => {
+      // Construct a source Identity outside the lookup store so the request
+      // cannot be satisfied by its in-memory Identity cache.
+      const sourceIdentity: Identity = new Identity(cubeStore, Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 91), idTestOptions);
+      expect(await cubeStore.hasCube(sourceIdentity.key)).toBe(false);
+
+      const retrieval: Promise<Identity> = identityStore.retrieveIdentity(sourceIdentity.key);
+      // Store the root after the caller has started waiting for it.
+      await sourceIdentity.store();
+
+      const retrieved: Identity = await retrieval;
+      expect(retrieved).toBeDefined();
+      expect(retrieved.keyString).toBe(sourceIdentity.keyString);
+      expect(identityStore.getIdentity(sourceIdentity.key)).toBe(retrieved);
+      await sourceIdentity.shutdown();
+    });
+
+    /**
+     * A missing root remains unavailable until the owning IdentityStore shuts
+     * down. Shutdown must end the persistent retrieval and resolve the caller
+     * with undefined rather than keeping work alive after the store is closed.
+     */
+    it('cancels a missing root lookup when the IdentityStore shuts down', async (): Promise<void> => {
+      // Close storage while the missing-root lookup is still outstanding.
+      const missingKey: CubeKey = Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 92) as CubeKey;
+      const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missingKey);
+
+      await identityStore.shutdown();
+
+      await expect(retrieval).resolves.toBeUndefined();
+    });
+
+    /**
+     * The caller supplies its own cancellation signal for a missing root.
+     * Aborting it should stop this wait while leaving the IdentityStore open,
+     * so one cancelled screen does not keep retrying or close shared storage.
+     */
+    it('honours a caller cancellation signal while the store remains open', async (): Promise<void> => {
+      // Only this caller's signal ends; the shared IdentityStore remains usable.
+      const missingKey: CubeKey = Buffer.alloc(NetConstants.CUBE_KEY_SIZE, 93) as CubeKey;
+      const caller: AbortController = new AbortController();
+      const retrieval: Promise<Identity> = identityStore.retrieveIdentity(missingKey, {
+        ...idTestOptions,
+        retryUntil: caller.signal,
+      });
+
+      caller.abort();
+
+      await expect(retrieval).resolves.toBeUndefined();
+      expect(identityStore.shuttingDown).toBe(false);
+    });
+
+    /**
+     * Two consumers ask the same store for a missing Identity. One consumer
+     * closes before the root appears; the other must still receive the Identity
+     * when it is stored. Cancelling shared work would leave the second caller
+     * waiting forever despite the root becoming available.
+     */
+    it('keeps another caller waiting when one Identity lookup is cancelled', async (): Promise<void> => {
+      const source: Identity = new Identity(cubeStore, Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 95), {
+        ...idTestOptions, identityStore: undefined,
+      });
+      const firstOwner: AbortController = new AbortController();
+      const secondOwner: AbortController = new AbortController();
+      try {
+        // Both readers start before the root is present.
+        expect(await cubeStore.hasCube(source.key)).toBe(false);
+        const first: Promise<Identity> = identityStore.retrieveIdentity(source.key, { retryUntil: firstOwner.signal });
+        const second: Promise<Identity> = identityStore.retrieveIdentity(source.key, { retryUntil: secondOwner.signal });
+        firstOwner.abort();
+        await expect(first).resolves.toBeUndefined();
+
+        // Only the remaining reader should reconstruct the newly stored Identity.
+        await source.store();
+        const retrieved: Identity = await second;
+        expect(retrieved.keyString).toBe(source.keyString);
+        expect(identityStore.getIdentity(source.key)).toBe(retrieved);
+      } finally {
+        firstOwner.abort();
+        secondOwner.abort();
+        await source.shutdown();
+      }
+    });
+
+    /**
+     * A caller requests a missing root while another part of the application
+     * registers the corresponding Identity without storing its root Cube.
+     * The pending caller must receive that exact object immediately, and not
+     * wait for a Cube which may never be stored.
+     */
+    it('satisfies a pending lookup when another caller registers the Identity', async (): Promise<void> => {
+      const source: Identity = new Identity(cubeStore, Buffer.alloc(sodium.crypto_sign_SEEDBYTES, 96), {
+        ...idTestOptions, identityStore: undefined,
+      });
+      try {
+        // Start the retrieval while neither the store nor the CubeStore has it.
+        expect(await cubeStore.hasCube(source.key)).toBe(false);
+        const retrieval: Promise<Identity> = identityStore.retrieveIdentity(source.key);
+        expect(identityStore.addIdentity(source)).toBe(true);
+
+        // Registration alone is sufficient to satisfy the existing reader.
+        await expect(retrieval).resolves.toBe(source);
+        expect(await cubeStore.hasCube(source.key)).toBe(false);
+      } finally {
+        await source.shutdown();
+      }
     });
 
     it('still returns the Identity in store even if it was only stored while our call was already in progress', async () => {

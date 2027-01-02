@@ -5,14 +5,25 @@ import type { CubeStore } from "./cubeStore";
 import type { CoreVeritable } from "./coreVeritable.definition";
 import type { Sublevels } from "./levelBackend";
 
+import type { RetrievalLifetime } from "./cubeRetrievalUtil";
 import type { EventEmitter } from "events";
+
+/** Options shared by local and network reads. */
+export interface CubeRetrievalOptions extends GetCubeOptions {
+  /**
+   * Keep waiting for missing Cubes until this signal aborts or promise settles.
+   * Overrides the overall timeout, leaving per-peer timeouts in effect.
+   * Cancellation resolves to undefined. Omit for an ordinary finite read.
+   */
+  retryUntil?: RetrievalLifetime;
+}
 
 /**
  * A generalised interface for objects that can retrieve Cubes.
  * Examples within the core library include CubeStore and CubeRetriever.
  */
-export interface CubeRetrievalInterface<OptionsType = GetCubeOptions> {
-  getCubeInfo(keyInput: CubeKey | string): Promise<CubeInfo>;
+export interface CubeRetrievalInterface<OptionsType = CubeRetrievalOptions> {
+  getCubeInfo(keyInput: CubeKey | string, options?: OptionsType): Promise<CubeInfo>;
   getCube<cubeClass extends CoreCube>(key: CubeKey | string, options?: OptionsType): Promise<cubeClass>;
   expectCube(keyInput: CubeKey | string): Promise<CubeInfo>; // maybe TODO: add timeout?
   getNotifications(recipientKey: NotificationKey | string, options?: {}): AsyncGenerator<CoreVeritable>;

@@ -185,6 +185,12 @@ describe('NetworkPeer SubscribeNotification tests', () => {
     });
 
     describe('sendSubscribedCubeUpdate() private method', () => {
+      /**
+       * Adding a notification schedules the subscribed peer's CubeInfo lookup.
+       * Wait until that lookup sends its response before decoding the last message.
+       * Reading the connection immediately can mistake the earlier subscription
+       * confirmation for the update and fail intermittently under load.
+       */
       it('should send a KeyResponse with ExpressSync mode when a subscribed notification is added', async () => {
         // add a notification cube
         const notification = CoreCube.Create({
@@ -192,6 +198,9 @@ describe('NetworkPeer SubscribeNotification tests', () => {
           requiredDifficulty,
         });
         await cubeStore.addCube(notification);
+
+        // The notification listener reads CubeInfo asynchronously after the add.
+        await vi.waitFor((): void => { expect(conn.sentMessages).toHaveLength(2); });
 
         // expect a KeyResponse with ExpressSync mode to have been "sent" through our dummy connection:
         // fetch latest message

@@ -275,8 +275,38 @@ should use an Identity-bound cockpit.
 Identity-bound cockpits perform common tasks in the background, such as
 automatically decrypting Verita for which the Identity is a recipient.
 
+### Retrieval lifetimes
+Retrievals should not be expected to succeed on the first try, they can
+fail for all kinds of reasons. Retries are the norm, and sometimes some
+data may not be available at all.
 
-### One record
+Verity automatically keeps trying to fetch data for you if you pass a
+`retryUntil` option indicating until when you still need it.
+
+If the client unit of code has a shutdown promise, it will usually be a good
+choice to pass as `retryUntil`:
+
+```ts
+const pending = cockpit.getVeritum(key, { retryUntil: this.shutdownPromise });
+```
+
+If you don't have or don't want to use the client's shutdown promise, you can
+define your own abort conditions like this:
+
+```ts
+const session = new AbortController();
+const pending = cockpit.getVeritum(key, { retryUntil: session.signal });
+// In the module's close handler, call session.abort().
+const record = await pending;
+if (record) display(record);
+```
+
+If neither is an option, use `retryUntil: untilCollected(this)` from
+`verity/core/cube/cubeRetrievalUtil` which will keep the request scheduled
+until the caller gets destructed.
+This is best effort; prefer explicit shutdown whenever possible.
+
+### Retrieving a single record
 
 ```ts
 const veritum = await cockpit.getVeritum(key);
@@ -364,8 +394,10 @@ another. Pass it in all `IdentityOptions` where an API constructs identities.
 After direct Identity mutations, await `identity.store()`. Cockpit already does
 this when indexing a published post. Do not alter password-hardness or key
 derivation contexts after deployment: doing so changes derived identities.
-Avoid awaiting `fullyParsed` on latency-sensitive production paths; extension
-retrieval may require multiple network timeouts.
+`Identity.Construct()` returns after parsing the root Cube. References are
+retrieved in the background. `fullyParsed` is intended for tests that need to
+wait until all required Cubes have been retrieved and parsed; it may never
+resolve when data is unavailable.
 
 ### Posts and subscriptions
 

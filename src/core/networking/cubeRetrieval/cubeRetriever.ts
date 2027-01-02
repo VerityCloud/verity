@@ -1,3 +1,4 @@
+import { retrySignal } from "../../cube/cubeRetrievalUtil";
 import type { CubeInfo } from "../../cube/cubeInfo";
 import type { CubeStore } from "../../cube/cubeStore";
 import type { CoreCube } from "../../cube/coreCube";
@@ -51,8 +52,17 @@ export class CubeRetriever implements CubeRetrievalInterface<CubeRequestOptions>
       keyInput: CubeKey | string,
       options: CubeRequestOptions = undefined,  // undefined = will use RequestScheduler's default
   ): Promise<CubeInfo> {
+    const signal: AbortSignal = retrySignal(options?.retryUntil);
+    if (signal?.aborted) return undefined;
+
+    // Prefer the local copy. Check cancellation again after the asynchronous
+    // store read so a closed caller does not launch a new network request.
     const local: CubeInfo = await this.cubeStore.getCubeInfo(keyInput);
+    if (signal?.aborted) return undefined;
     if (local !== undefined) return local;
+
+    // Only missing Cubes reach the scheduler, which applies the caller's
+    // deadline or persistent lifetime to the shared network request.
     try {
       const retrieved = await this.requestScheduler.requestCube(keyInput, options);
       return retrieved;
