@@ -108,6 +108,17 @@ When testing a configurable boundary, set it explicitly in the fixture.
 For example, pass `{ maxReplacements: 10 }` when asserting ten fields.
 Reserve reliance on a default for tests specifically checking that default.
 
+#### Performance
+
+Make sure to write well-performing code. Do not assume data structures will remain
+small, generally aim for O(log n) performance or better in production code.
+The deeper you get to Verity's core, the more important that gets.
+In the actual Verity core layer, we generally don't accept anything worse than O(log n)
+unless you can show that data structures will actually remain small.
+
+On higher layers, particular in client application code, these requirements can
+be relaxed if it is certain that data structures involved will remain small.
+
 ### Testing
 
 #### General Testing Principles
