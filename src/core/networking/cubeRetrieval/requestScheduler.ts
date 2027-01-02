@@ -16,6 +16,7 @@ import { cubeContest, getCurrentEpoch, shouldRetainCube } from '../../cube/cubeU
 import { asCubeKey, keyVariants } from '../../cube/keyUtil';
 
 import { RequestStrategy, RandomStrategy, BestScoreStrategy } from './requestStrategy';
+import { ScheduledQueue } from './scheduledQueue';
 import { CubeRequest, ScheduledCubeRequest, CubeSubscription, SubscriptionRequest } from './pendingRequest';
 
 import { logger } from '../../logger';
@@ -125,10 +126,14 @@ export class RequestScheduler implements Shuttable {
   /** Index by Cube key, then by requested peer ID (undefined for any peer). */
   private readonly requestedCubes: Map<string, Map<string, ScheduledCubeRequest>> = new Map();
   /** Requests waiting for an attempt; in-flight requests are not queued. */
-  private readonly queued: Set<ScheduledCubeRequest> = new Set();
+  private readonly queued: ScheduledQueue;
 
   /** Notifications requested by the user in direct Cube request mode */
   private requestedNotifications: Map<string, CubeRequest> = new Map();
+  /** Unsettled direct notification requests. */
+  private readonly pendingDirectNotifications: Set<CubeRequest> = new Set();
+  /** Direct notification requests ready for a network attempt. */
+  private readonly readyDirectNotifications: Set<CubeRequest> = new Set();
   /** Notifications requested by the user in key request mode */
   private expectedNotifications: Map<string, CubeRequest> = new Map();
   /** Cubes (MUC, PMUC) subscribed to by the user */
@@ -174,6 +179,9 @@ export class RequestScheduler implements Shuttable {
     options.retryGrowthExponent ??= Settings.CUBE_RETRY_GROWTH_EXPONENT;
     options.retryPriorityPenalty ??= Settings.CUBE_RETRY_PRIORITY_PENALTY;
 
+    this.queued = new ScheduledQueue((): number => options.retryPriorityPenalty);
+    this.networkManager.on("peeronline", this.peerAvailabilityChanged);
+    this.networkManager.on("peerclosed", this.peerAvailabilityChanged);
     this.networkManager.cubeStore.on("cubeAdded", this.cubeAddedHandler);
   }
 
@@ -229,7 +237,7 @@ export class RequestScheduler implements Shuttable {
       // maybe TODO: schedule and collect Cube requests to user-defined peers?
       this.sendBatch(peer, [req]);
     } else {
-      this.queued.add(req);
+      this.queued.add(req, Date.now() / 1000);
       this.scheduleCubeRequest(options.scheduleIn ?? this.options.interactiveRequestDelay);
     }
     return result;
@@ -251,7 +259,7 @@ export class RequestScheduler implements Shuttable {
         const age: number = Math.max(0, now - req.firstFailureAt);
         const delay: number = cubeRetryDelay(req.attempts, age, this.options);
         req.eligibleAt = now + delay;
-        this.queued.add(req);
+        this.queued.add(req, Date.now() / 1000);
         this.scheduleCubeRequest(delay > 0 ? delay * 1000 : this.options.interactiveRequestDelay);
       });
     }
@@ -615,7 +623,18 @@ export class RequestScheduler implements Shuttable {
       // In direct mode, remember this request in requestedNotifications so it
       // will be batched and sent as a direct NotificationRequest by
       // performCubeRequest().
+      const previous: CubeRequest | undefined = this.requestedNotifications.get(key.keyString);
+      if (previous) {
+        this.pendingDirectNotifications.delete(previous);
+        this.readyDirectNotifications.delete(previous);
+      }
       this.requestedNotifications.set(key.keyString, req);
+      this.pendingDirectNotifications.add(req);
+      this.readyDirectNotifications.add(req);
+      req.promise.then((): void => {
+        this.pendingDirectNotifications.delete(req);
+        this.readyDirectNotifications.delete(req);
+      });
       // Directly send a CubeRequest. This makes sense if we don't have any
       // notifications for this recipient yet.
       this.scheduleCubeRequest(scheduleIn);  // schedule request
@@ -869,6 +888,8 @@ export class RequestScheduler implements Shuttable {
     this.cubeRequestTimer.clear();
     this.keyRequestTimer.clear();
     this.networkManager.cubeStore.removeListener("cubeAdded", this.cubeAddedHandler);
+    this.networkManager.removeListener("peeronline", this.peerAvailabilityChanged);
+    this.networkManager.removeListener("peerclosed", this.peerAvailabilityChanged);
     for (const group of this.requestedCubes.values()) {
       for (const req of group.values()) req.shutdown();
     }
@@ -906,17 +927,17 @@ export class RequestScheduler implements Shuttable {
     this.performCubeRequest(peerSelected);
   }
 
+  /** Refresh the directed-request index when a peer changes availability. */
+  private readonly peerAvailabilityChanged = (peer: NetworkPeerIf): void => {
+    this.queued.peerChanged(peer);
+    if (peer.online && this.queued.size) this.scheduleCubeRequest(0);
+  };
+
   /** Batch eligible requests by their age and attempt history. */
   private performCubeRequest(peerSelected?: NetworkPeerIf): void {
     if (this._shutdown) return;
-    // Keep direct notification work in the scheduling loop until each request settles.
-    let notificationsPending: boolean = false;
-    for (const req of this.requestedNotifications.values()) {
-      if (!req.settled) {
-        notificationsPending = true;
-        break;
-      }
-    }
+    // Keep the scheduler active while a direct notification request is unsettled.
+    const notificationsPending: boolean = this.pendingDirectNotifications.size > 0;
     if (!this.queued.size && !notificationsPending) return;
 
     // Select a destination only when there is an online peer. Keep scheduling
@@ -928,10 +949,7 @@ export class RequestScheduler implements Shuttable {
     if (!peerSelected) {
       // When offline, wait for the next retry deadline unless notifications need an earlier check.
       const now: number = Date.now() / 1000;
-      let next: number = Infinity;
-      for (const req of this.queued) {
-        next = Math.min(next, req.eligibleAt);
-      }
+      const next: number = this.queued.nextDeadline;
       if (!notificationsPending && next > now && next < Infinity) {
         this.scheduleCubeRequest((next - now) * 1000);
       } else this.scheduleCubeRequest();
@@ -942,59 +960,40 @@ export class RequestScheduler implements Shuttable {
     const now: number = Date.now() / 1000;
     const batches: Map<NetworkPeerIf, ScheduledCubeRequest[]> = new Map();
 
-    // Build only the sortable eligible-request list while walking the queue once.
-    const candidates: ScheduledCubeRequest[] = [];
-    for (const req of this.queued) {
-      if (req.eligibleAt <= now && (req.requestFrom ?? peerSelected).online) candidates.push(req);
-    }
-    // Stable sorting preserves queue order for equal scores, including across attempts.
-    candidates.sort((a: ScheduledCubeRequest, b: ScheduledCubeRequest): number =>
-      (a.lastAttemptAt + a.attempts * this.options.retryPriorityPenalty) -
-      (b.lastAttemptAt + b.attempts * this.options.retryPriorityPenalty));
-
-    // Send only the highest-priority requests that fit in one message.
-    let sent: number = 0;
-    for (const req of candidates) {
-      if (sent >= capacity) break;
-      sent += 1;
+    // Promote expired deadlines and take only the requests that fit in this turn.
+    this.queued.promote(now);
+    for (let sent: number = 0; sent < capacity; sent++) {
+      const req: ScheduledCubeRequest | undefined = this.queued.pop();
+      if (!req) break;
       const peer: NetworkPeerIf = req.requestFrom ?? peerSelected;
       if (!batches.has(peer)) batches.set(peer, []);
       batches.get(peer).push(req);
-      this.queued.delete(req);
     }
     for (const [peer, requests] of batches) this.sendBatch(peer, requests);
 
-    // Track online and overall retry deadlines together so the remaining queue is scanned once.
-    let onlineWaiting: boolean = false;
-    let nextOnline: number = Infinity;
-    let nextQueued: number = Infinity;
-    for (const req of this.queued) {
-      nextQueued = Math.min(nextQueued, req.eligibleAt);
-      if ((req.requestFrom ?? peerSelected).online) {
-        onlineWaiting = true;
-        nextOnline = Math.min(nextOnline, req.eligibleAt);
-      }
-    }
-    if (onlineWaiting) {
-      this.scheduleCubeRequest(nextOnline <= now ? this.options.interactiveRequestDelay : (nextOnline - now) * 1000);
-    } else if (this.queued.size) {
-      // Directed requests can remain queued for an offline peer. Respect a
-      // future retry deadline before polling for that peer again.
-      this.scheduleCubeRequest(nextQueued > now ? (nextQueued - now) * 1000 : undefined);
+    // Drain ready overflow promptly or wake for the next retry deadline.
+    if (this.queued.hasReady) this.scheduleCubeRequest(this.options.interactiveRequestDelay);
+    else if (this.queued.size) {
+      const next: number = this.queued.nextDeadline;
+      this.scheduleCubeRequest(next > now && next < Infinity ? (next - now) * 1000 : undefined);
     }
 
     // Request notification keys in their existing mode, sharing the peer
     // selected for this scheduler turn.
     const notificationKeys: NotificationKey[] = [];
-    for (const [keystring, req] of this.requestedNotifications) {
+    for (const req of this.readyDirectNotifications) {
       if (notificationKeys.length >= NetConstants.MAX_CUBES_PER_MESSAGE) break;
-      if (!req.settled && !req.networkRequestRunning) {
-        notificationKeys.push(req.sup.key as NotificationKey);
-        req.requestSent(peerSelected).then(() => {
-          this.scheduleCubeRequest();  // schedule retry after network timeout
-        })
-      }
+      this.readyDirectNotifications.delete(req);
+      if (req.settled) continue;
+      notificationKeys.push(req.sup.key as NotificationKey);
+      req.requestSent(peerSelected).then((): void => {
+        if (!req.settled && this.pendingDirectNotifications.has(req)) {
+          this.readyDirectNotifications.add(req);
+          this.scheduleCubeRequest();
+        }
+      });
     }
+    if (this.readyDirectNotifications.size) this.scheduleCubeRequest(this.options.interactiveRequestDelay);
     if (notificationKeys.length > 0) {
       logger.trace(`RequestScheduler.performRequest(): requesting notifications to ${notificationKeys.length} notifications keys from ${peerSelected.toString()}`);
       peerSelected.sendNotificationRequest(notificationKeys);

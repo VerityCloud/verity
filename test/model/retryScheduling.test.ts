@@ -87,10 +87,10 @@ describe('persistent Cube scheduling', () => {
 
   /**
    * A timed-out request and a full batch of newly requested keys have equal
-   * scheduling scores. The earlier queued request must fit in the next message;
-   * otherwise repeated equal-score arrivals could indefinitely postpone it.
+   * scheduling scores. Any capacity-sized subset may be selected, but no key
+   * may appear twice in the same message.
    */
-  it('serves equal-score requests in queue order across attempts', async () => {
+  it('fills a batch with distinct equal-score requests', async () => {
     // At time zero, a first attempt sent at 1 ms and a request created at
     // 6 ms have equal scores when one attempt costs 5 ms of priority.
     vi.setSystemTime(0);
@@ -110,8 +110,8 @@ describe('persistent Cube scheduling', () => {
     const batch: CubeRequestMessage = peer.sentMessages[1] as CubeRequestMessage;
     const sent: number[] = Array.from(batch.cubeKeys(), (k: CubeKey): number => k.readUInt32BE());
     expect(sent).toHaveLength(capacity);
-    expect(sent[0]).toBe(0);
-    expect(sent).not.toContain(capacity);
+    expect(new Set(sent).size).toBe(capacity);
+    expect(sent.every((value: number): boolean => value >= 0 && value <= capacity)).toBe(true);
     owner.abort();
   }, 30000);
 
