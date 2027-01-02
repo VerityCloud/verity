@@ -16,11 +16,13 @@ import { testCciOptions } from "../../../cci/testcci.definitions";
 import { loadZwTemplate } from "../ui/zwUiTestSetup";
 
 /**
- * A user logs into the ZW My Network feed while their Identity advertises a
- * later post that is missing from the reader node. The later post links to an
- * earlier post. Once it arrives, the feed must render both post payloads.
+ * A user logs into ZW on a second device while their Identity advertises a
+ * later post that is missing, as it hasn't actually been published yet.
+ * That later post refers to an earlier post, which is available but not
+ * directly advertised through the Identity root.
+ * Once the later post arrives, the feed must render both posts.
  *
- * If the app does not receive the continued retrieval result, the user sees
+ * If the app were not to receive the continued retrieval result, the user would see
  * an incomplete feed even though the missing content later becomes available.
  */
 it('recovers the rest of the post list after a missing post becomes available', async () => {
