@@ -44,6 +44,7 @@ it('recovers the rest of the post list after a missing post becomes available', 
   });
   const author: Identity = await Identity.Create(remote.veritumRetriever,
     'late-reader', 'test password', { ...testCciOptions, subscribeRemoteChanges: false });
+  author.name = 'late-reader';
   try {
     // Keep the older ZW post on the publisher, and let the missing ZW post
     // reveal its key through the same MYPOST relationship used by the app.
